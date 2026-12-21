@@ -580,6 +580,14 @@ function activate(context) {
     }),
     vscode.commands.registerCommand("ruya.refreshDashboard", refreshDashboard),
   );
+  // First startup: open the Ruya dashboard so the student lands on it,
+  // not on an empty editor. The editor remains a separate section.
+  if (!context.globalState.get("ruya.firstRunDone")) {
+    context.globalState.update("ruya.firstRunDone", true);
+    setTimeout(() => {
+      vscode.commands.executeCommand("ruya.openDashboard").then(undefined, () => {});
+    }, 800);
+  }
 }
 
 function deactivate() {}
