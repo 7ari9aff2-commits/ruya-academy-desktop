@@ -1,0 +1,312 @@
+name: QA Delta Chain v15 to v16 to v17
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  delta-chain:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      INSTALL_DIR: C:\RuyaDeltaQA
+      V15_COMMIT: ba7fdefba72d91e1f3baa2e66e9a6c336ba5c88c
+      V16_COMMIT: 785c13c5722b9721123c7552e4e6d7d7ba5830a2
+      V17_COMMIT: c7bb2d89b3ab2a57bba6c2f2af876a91fcb50ec6
+      RELEASE_BASE: https://github.com/7ari9aff2-commits/ruya-academy-desktop/releases/download
+    steps:
+      - name: "1. Download v15 installer + v16/v17 deltas and verify hashes"
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force qa-assets, qa-logs | Out-Null
+          function Download-Checked([string]$Url, [string]$Dest, [long]$ExpectedSize, [string]$ExpectedSha) {
+            Write-Host "Downloading $Url"
+            Invoke-WebRequest -Uri $Url -OutFile $Dest
+            $item = Get-Item $Dest
+            $sha = (Get-FileHash $item.FullName -Algorithm SHA256).Hash.ToLower()
+            Write-Host "$($item.Name): $($item.Length) bytes sha256=$sha"
+            if ($ExpectedSize -gt 0 -and $item.Length -ne $ExpectedSize) { throw "Size mismatch $Dest : $($item.Length) != $ExpectedSize" }
+            if ($ExpectedSha -and $sha -ne $ExpectedSha.ToLower()) { throw "SHA256 mismatch $Dest" }
+            return $item
+          }
+          foreach ($tag in @('desktop-v15','desktop-v16','desktop-v17')) {
+            Invoke-WebRequest -Uri "$env:RELEASE_BASE/$tag/update-manifest.json" -OutFile "qa-assets/$tag-update-manifest.json"
+            Invoke-WebRequest -Uri "$env:RELEASE_BASE/$tag/files-manifest.json" -OutFile "qa-assets/$tag-files-manifest.json"
+            $m = Get-Content "qa-assets/$tag-update-manifest.json" -Raw | ConvertFrom-Json
+            Write-Host "$tag commit=$($m.commit) deltaFrom=$($m.delta.fromCommit) deltaSize=$($m.delta.size)"
+          }
+          $m15 = Get-Content qa-assets/desktop-v15-update-manifest.json -Raw | ConvertFrom-Json
+          $m16 = Get-Content qa-assets/desktop-v16-update-manifest.json -Raw | ConvertFrom-Json
+          $m17 = Get-Content qa-assets/desktop-v17-update-manifest.json -Raw | ConvertFrom-Json
+          if ($m15.commit -ne $env:V15_COMMIT) { throw "v15 manifest commit mismatch" }
+          if ($m16.delta.fromCommit -ne $env:V15_COMMIT -or $m16.commit -ne $env:V16_COMMIT) { throw "v16 delta chain link mismatch" }
+          if ($m17.delta.fromCommit -ne $env:V16_COMMIT -or $m17.commit -ne $env:V17_COMMIT) { throw "v17 delta chain link mismatch" }
+          Download-Checked $m15.url qa-assets/Ruya-Academy-Setup-v15.exe 232463136 $m15.sha256 | Out-Null
+          Download-Checked $m16.delta.url qa-assets/delta-v16.zip $m16.delta.size $m16.delta.sha256 | Out-Null
+          Download-Checked $m17.delta.url qa-assets/delta-v17.zip $m17.delta.size $m17.delta.sha256 | Out-Null
+          @('## Delta chain QA','',
+            "- v15 installer: 232463136 bytes, commit ``$env:V15_COMMIT``",
+            "- v16 delta: $($m16.delta.size) bytes, ``$env:V15_COMMIT`` -> ``$env:V16_COMMIT``",
+            "- v17 delta: $($m17.delta.size) bytes, ``$env:V16_COMMIT`` -> ``$env:V17_COMMIT``",
+            '- Step 1 download+hash: PASS') | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: "Write QA helper functions"
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          $script:InstallDir = $env:INSTALL_DIR
+          $script:UserData = Join-Path $env:RUNNER_TEMP 'ruya-delta-qa-user-data'
+          $script:ExtDir = Join-Path $env:RUNNER_TEMP 'ruya-delta-qa-extensions'
+          function Get-MainExe {
+            $exe = Get-ChildItem $script:InstallDir -File -Filter *.exe |
+              Where-Object { $_.Name -notlike 'unins*' } |
+              Sort-Object Length -Descending | Select-Object -First 1
+            if (-not $exe) { throw 'Main exe not found' }
+            return $exe.FullName
+          }
+          function Get-Product {
+            $p = Join-Path $script:InstallDir 'resources\app\product.json'
+            if (-not (Test-Path $p)) { throw "product.json missing: $p" }
+            return (Get-Content $p -Raw -Encoding UTF8 | ConvertFrom-Json)
+          }
+          function Assert-Commit([string]$Expected, [string]$Label) {
+            $product = Get-Product
+            Write-Host "$Label product.json: nameShort=$($product.nameShort) nameLong=$($product.nameLong) version=$($product.version) commit=$($product.commit)"
+            if ($product.commit -ne $Expected) { throw "$Label commit mismatch: $($product.commit) != $Expected" }
+            Write-Host "$Label commit: PASS"
+          }
+          function Stop-Ruya {
+            $procs = Get-Process -ErrorAction SilentlyContinue | Where-Object {
+              $_.Path -and $_.Path.StartsWith($script:InstallDir, [StringComparison]::OrdinalIgnoreCase)
+            }
+            if ($procs) {
+              Write-Host "Stopping $($procs.Count) app processes"
+              $procs | Stop-Process -Force -ErrorAction SilentlyContinue
+            }
+            $deadline = (Get-Date).AddSeconds(30)
+            while ((Get-Date) -lt $deadline) {
+              $left = Get-Process -ErrorAction SilentlyContinue | Where-Object {
+                $_.Path -and $_.Path.StartsWith($script:InstallDir, [StringComparison]::OrdinalIgnoreCase)
+              }
+              if (-not $left) { break }
+              Start-Sleep -Seconds 1
+            }
+            $left = Get-Process -ErrorAction SilentlyContinue | Where-Object {
+              $_.Path -and $_.Path.StartsWith($script:InstallDir, [StringComparison]::OrdinalIgnoreCase)
+            }
+            if ($left) { throw "App processes still running: $($left.Id -join ',')" }
+            Write-Host 'App fully stopped.'
+          }
+          function Save-Screenshot([string]$Path) {
+            Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+            $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $bounds.Width,$bounds.Height
+            $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+            $gfx.CopyFromScreen($bounds.Location,[System.Drawing.Point]::Empty,$bounds.Size)
+            $bmp.Save($Path,[System.Drawing.Imaging.ImageFormat]::Png)
+            $gfx.Dispose(); $bmp.Dispose()
+            $item = Get-Item $Path
+            Write-Host "Screenshot: $Path $($item.Length) bytes $($bounds.Width)x$($bounds.Height)"
+            if ($item.Length -lt 5000) { throw "Screenshot suspiciously small: $($item.Length)" }
+          }
+          function Start-RuyaAndVerify([string]$Label, [int]$WaitSec, [string]$ScreenshotPath) {
+            Stop-Ruya
+            New-Item -ItemType Directory -Force $script:UserData,$script:ExtDir | Out-Null
+            $exe = Get-MainExe
+            Write-Host "$Label launching $exe"
+            $proc = Start-Process -FilePath $exe -ArgumentList @(
+              "--user-data-dir=$script:UserData",
+              "--extensions-dir=$script:ExtDir",
+              '--disable-workspace-trust',
+              '--skip-release-notes',
+              '--disable-telemetry'
+            ) -PassThru
+            Write-Host "$Label PID $($proc.Id), waiting ${WaitSec}s"
+            Start-Sleep -Seconds $WaitSec
+            $children = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+              $_.Path -and $_.Path.StartsWith($script:InstallDir, [StringComparison]::OrdinalIgnoreCase)
+            })
+            Write-Host "$Label processes from install dir: $($children.Count)"
+            $children | ForEach-Object { Write-Host "  PID $($_.Id) title=[$($_.MainWindowTitle)]" }
+            if ($children.Count -eq 0) { throw "$Label app exited / no processes after ${WaitSec}s" }
+            $titled = @($children | Where-Object { $_.MainWindowTitle })
+            if ($titled.Count -eq 0) { throw "$Label no main window with title after ${WaitSec}s" }
+            # Maximize the main window so the dashboard fills the screen.
+            try {
+              Add-Type @"
+          using System;
+          using System.Runtime.InteropServices;
+          public static class Win32Show {
+            [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+          }
+          "@
+              foreach ($w in $titled) {
+                if ($w.MainWindowHandle -ne [IntPtr]::Zero) {
+                  [Win32Show]::ShowWindowAsync($w.MainWindowHandle, 3) | Out-Null
+                  [Win32Show]::SetForegroundWindow($w.MainWindowHandle) | Out-Null
+                }
+              }
+              Start-Sleep -Seconds 4
+            } catch { Write-Warning "Maximize failed: $($_.Exception.Message)" }
+            if ($ScreenshotPath) { Save-Screenshot $ScreenshotPath }
+            Write-Host "$Label launch: PASS"
+          }
+          function Verify-Tree([string]$ManifestPath, [string]$Label) {
+            $manifest = Get-Content $ManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $files = $manifest.files
+            $count = 0; $mismatch = @()
+            foreach ($prop in $files.PSObject.Properties) {
+              $count++
+              $rel = $prop.Name
+              $full = Join-Path $script:InstallDir ($rel -replace '/','\')
+              if (-not (Test-Path -LiteralPath $full)) { $mismatch += "missing:$rel"; continue }
+              $actual = (Get-FileHash -LiteralPath $full -Algorithm SHA256).Hash.ToLower()
+              if ($actual -ne ([string]$prop.Value.sha256).ToLower()) { $mismatch += "hash:$rel" }
+            }
+            Write-Host "$Label tree verify: $count manifest files, $($mismatch.Count) mismatches"
+            if ($mismatch.Count -gt 0) {
+              $mismatch | Select-Object -First 20 | ForEach-Object { Write-Host "  $_" }
+              throw "$Label tree mismatch count $($mismatch.Count)"
+            }
+            $extra = Get-ChildItem $script:InstallDir -Recurse -File | Where-Object {
+              $rel = $_.FullName.Substring($script:InstallDir.Length).TrimStart('\') -replace '\\','/'
+              ($rel -notmatch '^unins') -and (-not $files.PSObject.Properties[$rel])
+            }
+            Write-Host "$Label extra files not in manifest (excluding unins*): $(@($extra).Count)"
+            @($extra) | Select-Object -First 20 | ForEach-Object { Write-Host "  extra: $($_.FullName)" }
+            Write-Host "$Label tree: PASS"
+          }
+          function Apply-Delta([string]$ZipPath, [string]$FromCommit, [string]$ToCommit, [string]$Label) {
+            Stop-Ruya
+            $stageRoot = Join-Path $PWD "qa-stage-$Label"
+            if (Test-Path $stageRoot) { Remove-Item $stageRoot -Recurse -Force }
+            New-Item -ItemType Directory -Force $stageRoot | Out-Null
+            Expand-Archive -LiteralPath $ZipPath -DestinationPath $stageRoot -Force
+            $meta = Get-Content (Join-Path $stageRoot 'delta.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+            Write-Host "$Label delta.json: $($meta.fromCommit) -> $($meta.toCommit), $(@($meta.files).Count) files, $(@($meta.deletions).Count) deletions"
+            if ($meta.fromCommit -ne $FromCommit) { throw "$Label delta fromCommit mismatch" }
+            if ($meta.toCommit -ne $ToCommit) { throw "$Label delta toCommit mismatch" }
+            foreach ($file in @($meta.files)) {
+              $staged = Join-Path (Join-Path $stageRoot 'files') ($file.path -replace '/','\')
+              if (-not (Test-Path -LiteralPath $staged)) { throw "$Label staged file missing: $($file.path)" }
+              $actual = (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash.ToLower()
+              if ($actual -ne ([string]$file.sha256).ToLower()) { throw "$Label staged hash mismatch: $($file.path)" }
+            }
+            Write-Host "$Label staged file hashes: PASS"
+            $helper = Join-Path $script:InstallDir 'resources\app\extensions\ruya-updater\apply-update.ps1'
+            if (-not (Test-Path $helper)) { throw "ruya-updater apply-update.ps1 missing: $helper" }
+            $exe = Get-MainExe
+            Write-Host "$Label applying via installed ruya-updater helper: $helper"
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $helper -Mode delta -StagingDir $stageRoot -InstallDir $script:InstallDir -ExePath $exe
+            if ($LASTEXITCODE -ne 0) { throw "$Label apply-update.ps1 exit code $LASTEXITCODE" }
+            $log = Join-Path $env:LOCALAPPDATA 'RuyaAcademy\updates\apply-update.log'
+            if (Test-Path $log) { Write-Host '--- apply-update.log (tail) ---'; Get-Content $log -Tail 20 | Write-Host }
+            Assert-Commit $ToCommit $Label
+          }
+          '@ | Set-Content qa-common.ps1 -Encoding UTF8
+          Write-Host 'qa-common.ps1 written'
+
+      - name: "2. Silent-install v15"
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          . .\qa-common.ps1
+          if (Test-Path $env:INSTALL_DIR) { Remove-Item $env:INSTALL_DIR -Recurse -Force }
+          $proc = Start-Process -FilePath "$PWD\qa-assets\Ruya-Academy-Setup-v15.exe" `
+            -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',"/DIR=$env:INSTALL_DIR") `
+            -Wait -PassThru
+          Write-Host "v15 installer exit code: $($proc.ExitCode)"
+          if ($proc.ExitCode -ne 0) { throw "v15 silent install failed $($proc.ExitCode)" }
+          Get-ChildItem $env:INSTALL_DIR | Select-Object Name,Length | Format-Table -AutoSize | Out-String | Write-Host
+          Assert-Commit $env:V15_COMMIT 'v15'
+          $exe = Get-MainExe; Write-Host "Main exe: $exe ($((Get-Item $exe).Length) bytes)"
+          foreach ($ext in @('ruya-updater','ruya-dashboard')) {
+            $p = Join-Path $env:INSTALL_DIR "resources\app\extensions\$ext\extension.js"
+            if (-not (Test-Path $p)) { throw "Built-in extension missing in v15: $ext" }
+            Write-Host "Built-in extension present: $ext"
+          }
+          $acl = (icacls $env:INSTALL_DIR | Out-String); Write-Host $acl
+          if ($acl -notmatch 'S-1-15-2-1|ALL APPLICATION PACKAGES') { throw 'ALL APPLICATION PACKAGES ACE missing' }
+          # Deterministic QA: disable the 30s auto-poll prompt; the delta is
+          # applied below through the installed ruya-updater helper itself.
+          $userData = Join-Path $env:RUNNER_TEMP 'ruya-delta-qa-user-data'
+          New-Item -ItemType Directory -Force (Join-Path $userData 'User') | Out-Null
+          '{"ruya.updates.enabled": false}' | Set-Content (Join-Path $userData 'User\settings.json') -Encoding UTF8
+          '- Step 2 silent-install v15: PASS' | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: "3. Launch v15 and verify window"
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          . .\qa-common.ps1
+          Start-RuyaAndVerify 'v15' 25 "$PWD\qa-logs\stage-v15.png"
+          Stop-Ruya
+          '- Step 3 launch v15: PASS' | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: "4. Apply delta v16 via ruya-updater helper"
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          . .\qa-common.ps1
+          Apply-Delta "$PWD\qa-assets\delta-v16.zip" $env:V15_COMMIT $env:V16_COMMIT 'v16'
+          Verify-Tree "$PWD\qa-assets\desktop-v16-files-manifest.json" 'v16'
+          '- Step 4 apply delta v16 + tree verify: PASS' | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: "5. Restart app on v16 and verify window"
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          . .\qa-common.ps1
+          Assert-Commit $env:V16_COMMIT 'v16-restart'
+          Start-RuyaAndVerify 'v16' 25 "$PWD\qa-logs\stage-v16.png"
+          Stop-Ruya
+          '- Step 5 restart v16: PASS' | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: "6. Apply delta v17 via ruya-updater helper"
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          . .\qa-common.ps1
+          Apply-Delta "$PWD\qa-assets\delta-v17.zip" $env:V16_COMMIT $env:V17_COMMIT 'v17'
+          Verify-Tree "$PWD\qa-assets\desktop-v17-files-manifest.json" 'v17'
+          $dashJs = Get-Content (Join-Path $env:INSTALL_DIR 'resources\app\extensions\ruya-dashboard\extension.js') -Raw -Encoding UTF8
+          foreach ($marker in @('createWebviewPanel','ruya.dashboardPanel','loginCard','closeWelcomeTabs')) {
+            if ($dashJs -notmatch [regex]::Escape($marker)) { throw "v17 dashboard marker missing: $marker" }
+          }
+          Write-Host 'v17 dashboard full-panel markers: PASS'
+          '- Step 6 apply delta v17 + tree verify: PASS' | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: "7. Restart final v17, screenshot full-screen dashboard login"
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          . .\qa-common.ps1
+          Assert-Commit $env:V17_COMMIT 'v17-final'
+          Start-RuyaAndVerify 'v17-final' 35 "$PWD\delta-chain-v17.png"
+          $logs = Get-ChildItem $script:UserData -Recurse -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match 'exthost|extension' }
+          $activated = $false
+          foreach ($log in $logs) {
+            if ((Get-Content $log.FullName -Raw -ErrorAction SilentlyContinue) -match 'ruya-dashboard') {
+              $activated = $true; Write-Host "ruya-dashboard in log: $($log.FullName)"
+            }
+          }
+          if (-not $activated) { Write-Warning 'ruya-dashboard not found in extension host logs' }
+          else { Write-Host 'ruya-dashboard activation in logs: PASS' }
+          Stop-Ruya
+          '- Step 7 restart v17 + screenshot delta-chain-v17.png: PASS' | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: "8. Upload screenshot and QA logs"
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: delta-chain-v17-screenshot
+          path: |
+            delta-chain-v17.png
+            qa-logs/*.png
+          if-no-files-found: warn
