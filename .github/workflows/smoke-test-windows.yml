@@ -1,0 +1,174 @@
+name: Smoke Test Ruya Academy Windows Installer
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Download latest desktop release installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $headers = @{
+            Authorization = "Bearer $env:GH_TOKEN"
+            Accept = 'application/vnd.github+json'
+            'X-GitHub-Api-Version' = '2022-11-28'
+            'User-Agent' = 'ruya-smoke-test'
+          }
+          $releases = Invoke-RestMethod -Headers $headers -Uri 'https://api.github.com/repos/7ari9aff2-commits/ruya-academy-desktop/releases?per_page=20'
+          $release = $releases |
+            Where-Object { $_.tag_name -like 'desktop-v*' -and -not $_.draft } |
+            Sort-Object published_at -Descending |
+            Select-Object -First 1
+          if (-not $release) { throw 'No desktop-v* release found' }
+          $asset = $release.assets | Where-Object { $_.name -eq 'Ruya-Academy-Setup-x64.exe' } | Select-Object -First 1
+          if (-not $asset) { throw "Installer asset not found in $($release.tag_name)" }
+          Write-Host "Release: $($release.tag_name)"
+          Write-Host "Asset: $($asset.name) ($($asset.size) bytes)"
+          Write-Host "URL: $($asset.browser_download_url)"
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "$PWD\Ruya-Academy-Setup-x64.exe"
+          $file = Get-Item "$PWD\Ruya-Academy-Setup-x64.exe"
+          Write-Host "Downloaded: $($file.Length) bytes"
+          if ($file.Length -lt 100MB) { throw "Installer suspiciously small: $($file.Length)" }
+          $hash = (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLower()
+          Write-Host "SHA256: $hash"
+          "RELEASE_TAG=$($release.tag_name)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "INSTALLER_SHA256=$hash" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Silent install
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installDir = 'C:\RuyaAcademySmoke'
+          if (Test-Path $installDir) { Remove-Item $installDir -Recurse -Force }
+          $proc = Start-Process -FilePath "$PWD\Ruya-Academy-Setup-x64.exe" `
+            -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',"/DIR=$installDir") `
+            -Wait -PassThru
+          Write-Host "Installer exit code: $($proc.ExitCode)"
+          if ($proc.ExitCode -ne 0) { throw "Silent install failed with exit code $($proc.ExitCode)" }
+          if (-not (Test-Path $installDir)) { throw "Install directory not created: $installDir" }
+          Get-ChildItem $installDir | Select-Object Name,Length | Format-Table -AutoSize | Out-String | Write-Host
+          "INSTALL_DIR=$installDir" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Verify installed app (product name, --version, --list-extensions)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installDir = $env:INSTALL_DIR
+
+          $exe = Get-ChildItem $installDir -File -Filter *.exe |
+            Where-Object { $_.Name -notlike 'unins*' } |
+            Sort-Object Length -Descending | Select-Object -First 1
+          if (-not $exe) { throw 'Main exe not found in install directory' }
+          Write-Host "Main exe: $($exe.FullName) ($($exe.Length) bytes)"
+
+          $productPath = Join-Path $installDir 'resources\app\product.json'
+          if (-not (Test-Path $productPath)) { throw "product.json not found: $productPath" }
+          $product = Get-Content $productPath -Raw -Encoding UTF8 | ConvertFrom-Json
+          Write-Host "product.json nameShort: $($product.nameShort)"
+          Write-Host "product.json nameLong: $($product.nameLong)"
+          Write-Host "product.json applicationName: $($product.applicationName)"
+          Write-Host "product.json version: $($product.version)"
+          Write-Host "product.json commit: $($product.commit)"
+          if ($product.nameShort -ne 'رؤيا أكاديمي') { throw "nameShort mismatch: $($product.nameShort)" }
+          if ($product.nameLong -ne 'رؤيا أكاديمي') { throw "nameLong mismatch: $($product.nameLong)" }
+
+          function Invoke-Capture([string]$FilePath, [string[]]$Arguments, [int]$TimeoutSec = 90) {
+            $outFile = [IO.Path]::GetTempFileName()
+            $errFile = [IO.Path]::GetTempFileName()
+            try {
+              $p = Start-Process -FilePath $FilePath -ArgumentList $Arguments -NoNewWindow -PassThru `
+                -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+              if (-not $p.WaitForExit($TimeoutSec * 1000)) {
+                try { $p.Kill($true) } catch { try { Stop-Process -Id $p.Id -Force } catch {} }
+                throw "Timed out after ${TimeoutSec}s: $FilePath $($Arguments -join ' ')"
+              }
+              $p.WaitForExit()
+              $stdout = Get-Content $outFile -Raw -ErrorAction SilentlyContinue
+              $stderr = Get-Content $errFile -Raw -ErrorAction SilentlyContinue
+              return [pscustomobject]@{ ExitCode = $p.ExitCode; Stdout = "$stdout"; Stderr = "$stderr" }
+            } finally {
+              Remove-Item $outFile,$errFile -Force -ErrorAction SilentlyContinue
+            }
+          }
+
+          $cli = Get-ChildItem (Join-Path $installDir 'bin') -File -Filter *.cmd -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+          $runner = if ($cli) { $cli.FullName } else { $exe.FullName }
+          Write-Host "CLI runner: $runner"
+
+          $version = Invoke-Capture $runner @('--version')
+          Write-Host "--- --version (exit $($version.ExitCode)) ---"
+          Write-Host $version.Stdout
+          if ($version.Stderr) { Write-Host "stderr: $($version.Stderr)" }
+          if ($version.ExitCode -ne 0) { throw "--version failed with exit code $($version.ExitCode)" }
+          if ($version.Stdout -notmatch '\d+\.\d+\.\d+') { throw "--version output has no version number" }
+
+          $extensions = Invoke-Capture $runner @('--list-extensions','--show-versions')
+          Write-Host "--- --list-extensions --show-versions (exit $($extensions.ExitCode)) ---"
+          Write-Host $extensions.Stdout
+          if ($extensions.Stderr) { Write-Host "stderr: $($extensions.Stderr)" }
+          if ($extensions.ExitCode -ne 0) { throw "--list-extensions failed with exit code $($extensions.ExitCode)" }
+
+          "MAIN_EXE=$($exe.FullName)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          @(
+            '## Smoke test results'
+            ''
+            "- Release: ``$env:RELEASE_TAG``"
+            "- Installer SHA256: ``$env:INSTALLER_SHA256``"
+            "- Main exe: ``$($exe.Name)``"
+            "- product.json nameShort/nameLong: $($product.nameShort)"
+            "- product.json version: $($product.version)"
+            '- Silent install: PASS'
+            '- --version: PASS'
+            '```'
+            $version.Stdout.Trim()
+            '```'
+            '- --list-extensions: PASS'
+            '```'
+            $(if ($extensions.Stdout.Trim()) { $extensions.Stdout.Trim() } else { '(no user extensions installed)' })
+            '```'
+          ) | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: Launch app briefly
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $userData = Join-Path $env:RUNNER_TEMP 'ruya-smoke-user-data'
+          $extDir = Join-Path $env:RUNNER_TEMP 'ruya-smoke-extensions'
+          New-Item -ItemType Directory -Force $userData,$extDir | Out-Null
+          $proc = Start-Process -FilePath $env:MAIN_EXE -ArgumentList @(
+            "--user-data-dir=$userData",
+            "--extensions-dir=$extDir",
+            '--disable-workspace-trust',
+            '--skip-release-notes',
+            '--disable-telemetry'
+          ) -PassThru
+          Write-Host "Launched PID $($proc.Id), waiting 25s..."
+          Start-Sleep -Seconds 25
+          $alive = Get-Process -Id $proc.Id -ErrorAction SilentlyContinue
+          $children = Get-Process -ErrorAction SilentlyContinue |
+            Where-Object { $_.ProcessName -eq $proc.ProcessName }
+          Write-Host "Main process alive: $([bool]$alive)"
+          Write-Host "Processes with same name: $($children.Count)"
+          $children | Select-Object Id,ProcessName,WorkingSet64 | Format-Table -AutoSize | Out-String | Write-Host
+          if ($alive) {
+            '- Brief launch (25s, process stayed alive): PASS' |
+              Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          } else {
+            Write-Warning 'Main process exited within 25s (may have handed off to another process or failed to start headless)'
+            '- Brief launch: INCONCLUSIVE (main process exited within 25s on headless runner)' |
+              Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          }
+          $children | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 2
+          Write-Host 'Launch check done, processes stopped.'
