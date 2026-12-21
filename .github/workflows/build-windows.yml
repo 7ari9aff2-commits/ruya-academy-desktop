@@ -87,6 +87,7 @@ jobs:
           Name: "{autodesktop}\رؤيا أكاديمي"; Filename: "{app}\$($exe.Name)"; Tasks: desktopicon
 
           [Run]
+          Filename: "{sys}\icacls.exe"; Parameters: """{app}"" /grant *S-1-15-2-1:(OI)(CI)(RX) /T /C /Q"; Flags: runhidden waituntilterminated
           Filename: "{app}\$($exe.Name)"; Description: "Launch رؤيا أكاديمي"; Flags: nowait postinstall skipifsilent
           "@
           Set-Content -Path installer.iss -Value $iss -Encoding UTF8
