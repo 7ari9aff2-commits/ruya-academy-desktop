@@ -1,0 +1,42 @@
+name: Build Code-OSS Windows x64
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 300
+    env:
+      VSCODE_ARCH: x64
+      npm_config_arch: x64
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Enable pnpm
+        run: |
+          corepack enable
+          corepack prepare pnpm@12.26.0 --activate
+          pnpm --version
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build VS Code win32 x64 (minified)
+        run: pnpm run gulp vscode-win32-x64-min
+      - name: Package zip
+        shell: pwsh
+        run: |
+          if (Test-Path ..\VSCode-win32-x64) { Compress-Archive -Path ..\VSCode-win32-x64\* -DestinationPath Code-OSS-win32-x64.zip }
+          elseif (Test-Path ..\VSCode-win32-x64-min) { Compress-Archive -Path ..\VSCode-win32-x64-min\* -DestinationPath Code-OSS-win32-x64.zip }
+          else { Get-ChildItem ..; throw "Build output folder not found" }
+          Get-Item Code-OSS-win32-x64.zip | Select-Object Name,Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Code-OSS-win32-x64
+          path: Code-OSS-win32-x64.zip
+          if-no-files-found: error
