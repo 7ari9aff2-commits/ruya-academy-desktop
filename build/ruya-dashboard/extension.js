@@ -21,6 +21,7 @@ const crypto = require("crypto");
 
 let contextRef = null;
 let viewRef = null;
+let panelRef = null;
 let configCache = null;
 let pendingState = null;
 let codeLabFilesById = new Map();
@@ -134,13 +135,13 @@ async function userMetadata() {
   return json?.user_metadata || {};
 }
 
-async function signInEmail() {
-  const email = await vscode.window.showInputBox({
+async function signInEmail(emailInput, passwordInput) {
+  const email = emailInput || await vscode.window.showInputBox({
     prompt: "البريد الإلكتروني",
     ignoreFocusOut: true,
   });
   if (!email) return;
-  const password = await vscode.window.showInputBox({
+  const password = passwordInput || await vscode.window.showInputBox({
     prompt: "كلمة المرور",
     password: true,
     ignoreFocusOut: true,
@@ -258,9 +259,12 @@ function dashboardHtml(state) {
     </div>` : "";
   let body = "";
   if (!signedIn) {
-    body = `
-      <button data-action="google" ${googleEnabled === false ? "disabled" : ""}>المتابعة باستخدام Google${googleEnabled === false ? " (غير مفعّل بعد)" : ""}</button>
-      <button data-action="email">تسجيل الدخول بالبريد</button>`;
+    body = `<div class="loginCard">
+      <label>البريد الإلكتروني<input id="email" type="email" dir="ltr" autocomplete="username"></label>
+      <label>كلمة المرور<input id="password" type="password" dir="ltr" autocomplete="current-password"></label>
+      <button data-action="login">تسجيل الدخول</button>
+      <button data-action="google" class="secondary" ${googleEnabled === false ? "disabled" : ""}>المتابعة باستخدام Google${googleEnabled === false ? " (غير مفعّل بعد)" : ""}</button>
+    </div>`;
   } else if (error) {
     body = `<p class="error">${esc(error)}</p>
       <button data-action="refresh">إعادة المحاولة</button>
@@ -466,9 +470,9 @@ function dashboardHtml(state) {
 <head><meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';">
 <style>
-  body{font-family:system-ui,sans-serif;padding:14px;color:var(--vscode-foreground);background:var(--vscode-sideBar-background)}
+  body{font-family:system-ui,sans-serif;margin:0;padding:28px;color:var(--vscode-foreground);background:var(--vscode-editor-background)} .layout{display:grid;grid-template-columns:240px minmax(0,1fr);gap:28px;max-width:1200px;margin:0 auto} aside{position:sticky;top:28px;align-self:start} main{min-width:0} main .card{padding:20px} .loginCard{max-width:400px;margin:8vh auto;border:1px solid var(--vscode-panel-border);border-radius:18px;padding:28px} .loginCard label{display:block;font-size:13px;margin:14px 0} .loginCard input{display:block;width:100%;box-sizing:border-box;margin-top:6px;padding:11px;border-radius:10px;border:1px solid var(--vscode-input-border);background:var(--vscode-input-background);color:var(--vscode-input-foreground)} @media(max-width:760px){.layout{grid-template-columns:1fr}aside{position:static}}
   h1{font-size:16px;margin:0 0 10px} h2{font-size:13px;margin:16px 0 8px;color:var(--vscode-descriptionForeground)}
-  nav{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px}
+  nav{display:flex;flex-direction:column;gap:6px;margin-bottom:14px} nav button{text-align:right}
   nav button{width:auto;margin:0;padding:5px 11px;font-size:12px;background:var(--vscode-button-secondaryBackground);color:var(--vscode-button-secondaryForeground)}
   nav button.active{background:#0b3d2e;color:#fff}
   .muted{color:var(--vscode-descriptionForeground);font-size:12px;line-height:1.7}
@@ -486,9 +490,10 @@ function dashboardHtml(state) {
   .row{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--vscode-panel-border);font-size:12px}
 </style></head>
 <body>
-<h1>رؤيا أكاديمي</h1>
-${nav}
-${body}
+<div class="layout">
+<aside><h1>رؤيا أكاديمي</h1>${nav}</aside>
+<main>${body}</main>
+</div>
 <script>
   const vscode = acquireVsCodeApi();
   document.addEventListener('click', (event) => {
@@ -500,15 +505,45 @@ ${body}
       lesson: button.dataset.lesson || null,
       id: button.dataset.id || null,
       screen: button.dataset.screen || null,
+      email: document.getElementById('email')?.value || null,
+      password: document.getElementById('password')?.value || null,
     });
   });
 </script>
 </body></html>`;
 }
 
+function launcherHtml() {
+  return `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';">
+  <style>body{font-family:system-ui,sans-serif;padding:14px;color:var(--vscode-foreground)}button{width:100%;padding:10px;border:0;border-radius:999px;background:#0b3d2e;color:#fff;font-weight:700;cursor:pointer}</style></head>
+  <body><button id="open">فتح لوحة الطالب</button>
+  <script>const vscode=acquireVsCodeApi();document.getElementById('open').onclick=()=>vscode.postMessage({action:'openDashboard'});</script></body></html>`;
+}
 async function render(state) {
   lastState = state;
-  if (viewRef) viewRef.webview.html = dashboardHtml({ ...state, screen: currentScreen });
+  if (panelRef) panelRef.webview.html = dashboardHtml({ ...state, screen: currentScreen });
+  if (viewRef) viewRef.webview.html = launcherHtml();
+}
+function openDashboardPanel() {
+  if (panelRef) { panelRef.reveal(vscode.ViewColumn.One); return panelRef; }
+  panelRef = vscode.window.createWebviewPanel(
+    "ruya.dashboardPanel", "رؤيا أكاديمي", vscode.ViewColumn.One,
+    { enableScripts: true, retainContextWhenHidden: true },
+  );
+  panelRef.webview.onDidReceiveMessage(onMessage);
+  panelRef.onDidDispose(() => { panelRef = null; });
+  if (lastState) render(lastState); else refreshDashboard();
+  return panelRef;
+}
+async function closeWelcomeTabs() {
+  try {
+    const welcome = [];
+    for (const group of vscode.window.tabGroups.all)
+      for (const tab of group.tabs)
+        if (tab.label === "Welcome" || String(tab.input?.viewType || "").includes("welcome")) welcome.push(tab);
+    if (welcome.length) await vscode.window.tabGroups.close(welcome);
+  } catch { /* dashboard still opens */ }
 }
 
 async function refreshDashboard() {
@@ -617,6 +652,8 @@ async function onMessage(message) {
     case "settingsTab":
       if (message.screen) { settingsTab = message.screen; if (lastState) await render(lastState); }
       return undefined;
+    case "openDashboard": openDashboardPanel(); return refreshDashboard();
+    case "login": return signInEmail(message.email, message.password);
     case "google": return signInBrowser();
     case "email": return signInEmail();
     case "signout":
@@ -649,13 +686,14 @@ function activate(context) {
       resolveWebviewView(view) {
         viewRef = view;
         view.webview.options = { enableScripts: true };
+        view.webview.html = launcherHtml();
         view.webview.onDidReceiveMessage(onMessage);
-        refreshDashboard();
+        openDashboardPanel();
       },
     }),
     vscode.window.registerUriHandler({ handleUri }),
     vscode.commands.registerCommand("ruya.openDashboard", async () => {
-      await vscode.commands.executeCommand("workbench.view.extension.ruya");
+      openDashboardPanel();
       await refreshDashboard();
     }),
     vscode.commands.registerCommand("ruya.openEditor", async () => {
@@ -671,14 +709,13 @@ function activate(context) {
     }),
     vscode.commands.registerCommand("ruya.refreshDashboard", refreshDashboard),
   );
-  // First startup: open the Ruya dashboard so the student lands on it,
-  // not on an empty editor. The editor remains a separate section.
-  if (!context.globalState.get("ruya.firstRunDone")) {
-    context.globalState.update("ruya.firstRunDone", true);
-    setTimeout(() => {
-      vscode.commands.executeCommand("ruya.openDashboard").then(undefined, () => {});
-    }, 800);
-  }
+  // Startup screen: full-size dashboard in the editor area, every launch.
+  // Welcome page is closed; the editor remains a separate section.
+  setTimeout(async () => {
+    await closeWelcomeTabs();
+    openDashboardPanel();
+    await refreshDashboard();
+  }, 800);
 }
 
 function deactivate() {}
