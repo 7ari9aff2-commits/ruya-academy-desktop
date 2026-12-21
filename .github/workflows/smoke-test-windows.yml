@@ -141,9 +141,9 @@ jobs:
           if (-not (Test-Path (Join-Path $dashDir 'media\icon.svg'))) { throw 'ruya-dashboard activity bar icon missing in installed app' }
           if (-not ($dashPkg.contributes.commands | Where-Object { $_.command -eq 'ruya.openDashboard' })) { throw 'ruya.openDashboard command not contributed' }
           if ($dashboardJs -notmatch 'registerCommand\("ruya\.openDashboard"') { throw 'ruya.openDashboard not registered in extension.js' }
-          if ($dashboardJs -notmatch 'ruya\.firstRunDone') { throw 'first-startup dashboard open missing' }
+          foreach ($marker in @('createWebviewPanel','ruya.dashboardPanel','loginCard','closeWelcomeTabs','تسجيل الدخول','البريد الإلكتروني','كلمة المرور')) { if ($dashboardJs -notmatch [regex]::Escape($marker)) { throw "full-panel dashboard marker missing: $marker" } }
           if ($product.defaultSettings.'chat.disableAIFeatures' -ne $true) { throw 'Copilot chat not disabled by default' }
-          Write-Host 'ruya-dashboard verified: activity bar icon, command registered, first-run open, Copilot disabled'
+          Write-Host 'ruya-dashboard verified: activity bar icon, command registered, full-panel startup dashboard, Copilot disabled'
           "MAIN_EXE=$($exe.FullName)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
           @(
             '## Smoke test results'
@@ -200,6 +200,22 @@ jobs:
           $activated = $false
           foreach ($log in $logs) { if ((Get-Content $log.FullName -Raw -ErrorAction SilentlyContinue) -match 'ruya-dashboard') { $activated = $true; Write-Host "ruya-dashboard mentioned in log: $($log.FullName)" } }
           if (-not $activated) { Write-Warning 'ruya-dashboard not found in extension host logs (activation not proven)' }
+          Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+          $bounds=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp=New-Object System.Drawing.Bitmap $bounds.Width,$bounds.Height
+          $gfx=[System.Drawing.Graphics]::FromImage($bmp)
+          $gfx.CopyFromScreen($bounds.Location,[System.Drawing.Point]::Empty,$bounds.Size)
+          $bmp.Save("$PWD\ruya-dashboard.png",[System.Drawing.Imaging.ImageFormat]::Png)
+          $gfx.Dispose(); $bmp.Dispose()
+          Write-Host "Screenshot captured: $((Get-Item "$PWD\ruya-dashboard.png").Length) bytes $($bounds.Width)x$($bounds.Height)"
           $children | Stop-Process -Force -ErrorAction SilentlyContinue
           Start-Sleep -Seconds 2
           Write-Host 'Launch check done, processes stopped.'
+
+      - name: Upload dashboard screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ruya-dashboard-screenshot
+          path: ruya-dashboard.png
+          if-no-files-found: warn
