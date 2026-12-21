@@ -224,23 +224,31 @@ const STATUS_AR = {
 };
 const statusAr = (value) => STATUS_AR[value] || value || "";
 
+let currentScreen = "home";
+let lastState = null;
+const SCREENS = [
+  ["home", "الرئيسية"], ["courses", "موادي"], ["lessons", "دروسي"],
+  ["exams", "امتحاناتي"], ["certs", "شهاداتي"], ["schedule", "جدولي"],
+  ["orders", "طلباتي"], ["notifications", "إشعاراتي"], ["support", "الدعم"],
+  ["settings", "الإعدادات"],
+];
+
 function dashboardHtml(state) {
   const { signedIn, googleEnabled, data, error, exams, examsError, files, filesError, meta } = state;
+  const screen = state.screen || currentScreen;
+  const nav = signedIn && data ? `<nav>${SCREENS.map(([id, label]) =>
+    `<button data-action="nav" data-screen="${id}" class="${screen === id ? "active" : ""}">${label}</button>`).join("")}</nav>` : "";
   let body = "";
   if (!signedIn) {
     body = `
-      <p class="muted">سجّل الدخول للوصول إلى موادك وتقدمك ودروسك.</p>
-      <button data-action="google" ${googleEnabled === false ? "disabled" : ""}>
-        المتابعة باستخدام Google${googleEnabled === false ? " (غير مفعّل بعد)" : ""}
-      </button>
-      <button data-action="email">تسجيل الدخول بالبريد الإلكتروني</button>
-      <button data-action="editor" class="secondary">فتح المحرر</button>`;
+      <button data-action="google" ${googleEnabled === false ? "disabled" : ""}>المتابعة باستخدام Google${googleEnabled === false ? " (غير مفعّل بعد)" : ""}</button>
+      <button data-action="email">تسجيل الدخول بالبريد</button>`;
   } else if (error) {
     body = `<p class="error">${esc(error)}</p>
       <button data-action="refresh">إعادة المحاولة</button>
       <button data-action="signout" class="secondary">تسجيل الخروج</button>`;
   } else if (!data) {
-    body = `<p class="muted">جارٍ تحميل لوحتك…</p>`;
+    body = `<p class="muted">جارٍ التحميل…</p>`;
   } else {
     const d = data.data || data;
     const m = meta || {};
@@ -258,145 +266,110 @@ function dashboardHtml(state) {
     };
     const activeEnrollments = (d.enrollments || []).filter((e) =>
       e.status === "active" && (!e.expires_at || new Date(e.expires_at) > new Date()));
-
-    // --- profile / onboarding (same rules as web profile.ts) ---
     const onboarded = Boolean(m.onboarding_completed_at || m.onboarding_skipped_at) ||
       Boolean(d.profile?.university_id && d.profile?.level) ||
       Boolean(m.university && (m.level || m.level_label));
-    const onboardingLabel = m.onboarding_completed_at
-      ? "اكتمل إعداد الحساب"
-      : m.onboarding_skipped_at
-        ? "تم تخطي إعداد الحساب — يمكنك إكماله في أي وقت"
-        : onboarded
-          ? "إعداد الحساب مكتمل (الجامعة والمستوى مسجلان)"
-          : "إعداد الحساب غير مكتمل بعد";
     const universityName = d.university?.name_ar || m.university || "";
     const levelLabel = d.profile?.level ? `المستوى ${d.profile.level}` : (m.level_label || "");
-    const profileCard = `
-      <div class="card">
-        <div class="title">${esc(d.profile?.full_name || m.full_name || d.user?.email || "طالب رؤيا أكاديمي")}</div>
-        <div class="muted" dir="ltr">${esc(d.user?.email || "")}</div>
-        <div class="muted">${esc([universityName, levelLabel].filter(Boolean).join(" · ") || "الجامعة والمستوى غير مسجلين بعد")}</div>
-        <div class="muted">حالة الإعداد: ${esc(onboardingLabel)}</div>
-        ${Array.isArray(m.subjects) && m.subjects.length ? `<div class="muted">موادك المختارة: ${esc(m.subjects.join("، "))}</div>` : ""}
-        <button data-action="onboarding" class="secondary">${onboarded ? "تعديل الجامعة والمواد والهدف" : "إكمال إعداد الحساب"}</button>
-      </div>`;
+    const empty = (t) => `<p class="muted">${t}</p>`;
 
-    const courseRows = (d.enrollments || []).map((e) => {
-      const course = coursesById.get(e.course_id);
-      const { total, done, pct } = courseProgress(e.course_id);
-      return `<div class="card">
-        <div class="title">${esc(course?.title_ar || "مادة")}</div>
-        <div class="muted">${esc(course?.code || "")} · ${esc(statusAr(e.status))}${e.expires_at ? ` · ينتهي ${esc(fmtDate(e.expires_at))}` : ""}</div>
-        <div class="bar"><span style="width:${pct}%"></span></div>
-        <div class="muted">${done} من ${total} درسًا (${pct}٪)</div>
-        <button data-action="openCourse" data-slug="${esc(course?.slug || "")}" class="secondary">فتح المادة ومشغل الدروس</button>
-      </div>`;
-    }).join("");
-
-    // --- lessons: deep link into the web lesson player ---
-    const lessonRows = (d.lessons || []).slice(0, 12).map((l) => {
-      const course = coursesById.get(l.course_id);
-      const done = (d.progress || []).some((p) => p.lesson_id === l.id && p.completed_at);
-      return `<div class="row"><span>${esc(l.title_ar)}${course ? ` <span class="muted">· ${esc(course.code || course.title_ar)}</span>` : ""}${done ? ' <span class="muted">· مكتمل</span>' : ""}</span>
-        <button data-action="openLesson" data-slug="${esc(course?.slug || "")}" data-lesson="${esc(l.slug || "")}" class="mini">تشغيل الدرس</button></div>`;
-    }).join("");
-
-    // --- exams (/api/exams: published past exams + best score) ---
-    let examSection;
-    if (examsError) {
-      examSection = '<p class="muted">تعذر جلب الامتحانات الآن. حدّث اللوحة للمحاولة مرة أخرى.</p>';
-    } else if (exams?.length) {
-      examSection = exams.slice(0, 12).map((e) => `<div class="card">
-          <div class="title">${esc(e.titleAr || "امتحان سابق")}</div>
-          <div class="muted">${esc([e.examYear, e.examType].filter(Boolean).join(" · "))}${e.questionsCount ? ` · ${esc(e.questionsCount)} سؤالًا` : ""}${e.durationMinutes ? ` · ${esc(e.durationMinutes)} دقيقة` : ""}</div>
-          <div class="muted">${e.bestScorePercent === null || e.bestScorePercent === undefined ? "لم تحاول هذا الامتحان بعد" : `أفضل نتيجة لك: ${esc(Math.round(Number(e.bestScorePercent)))}٪`}</div>
-        </div>`).join("") +
-        '<button data-action="openExams" class="secondary">بدء محاكاة اختبار على المنصة</button>';
-    } else {
-      examSection = `<p class="muted">${esc(state.examsEmpty || "لا توجد امتحانات سابقة منشورة بعد.")}</p>
-        <button data-action="openExams" class="secondary">فتح محاكاة الاختبارات</button>`;
+    if (screen === "home") {
+      const doneLessons = (d.progress || []).filter((p) => p.completed_at).length;
+      const unread = (d.notifications || []).filter((n) => !n.read_at).length;
+      const due = (d.mastery || []).filter((x) => x.next_review_at && new Date(x.next_review_at) <= new Date()).length;
+      body = `
+        <div class="row"><span>موادي</span><span class="muted">${activeEnrollments.length}</span></div>
+        <div class="row"><span>دروس مكتملة</span><span class="muted">${doneLessons}</span></div>
+        <div class="row"><span>مراجعات مستحقة</span><span class="muted">${due}</span></div>
+        <div class="row"><span>إشعارات جديدة</span><span class="muted">${unread}</span></div>
+        <button data-action="editor">فتح المحرر</button>`;
+    } else if (screen === "courses") {
+      body = (d.enrollments || []).map((e) => {
+        const course = coursesById.get(e.course_id);
+        const { total, done, pct } = courseProgress(e.course_id);
+        return `<div class="card">
+          <div class="title">${esc(course?.title_ar || "مادة")}</div>
+          <div class="muted">${esc(course?.code || "")} · ${esc(statusAr(e.status))}${e.expires_at ? ` · ينتهي ${esc(fmtDate(e.expires_at))}` : ""}</div>
+          <div class="bar"><span style="width:${pct}%"></span></div>
+          <div class="muted">${done} من ${total} درسًا (${pct}٪)</div>
+          <button data-action="openCourse" data-slug="${esc(course?.slug || "")}" class="secondary">فتح المادة</button>
+        </div>`;
+      }).join("") || empty("لا مواد بعد.");
+    } else if (screen === "lessons") {
+      const lessonRows = (d.lessons || []).slice(0, 30).map((l) => {
+        const course = coursesById.get(l.course_id);
+        const done = (d.progress || []).some((p) => p.lesson_id === l.id && p.completed_at);
+        return `<div class="row"><span>${esc(l.title_ar)}${course ? ` <span class="muted">· ${esc(course.code || course.title_ar)}</span>` : ""}${done ? ' <span class="muted">· مكتمل</span>' : ""}</span>
+          <button data-action="openLesson" data-slug="${esc(course?.slug || "")}" data-lesson="${esc(l.slug || "")}" class="mini">تشغيل</button></div>`;
+      }).join("");
+      const fileRows = filesError ? empty("تعذر جلب الملفات.")
+        : files?.length ? files.slice(0, 20).map((f) => `<div class="row">
+            <span dir="ltr">${esc(f.name)}</span>
+            <button data-action="openFile" data-id="${esc(f.id)}" class="mini">فتح في المحرر</button></div>`).join("")
+        : empty("لا ملفات بعد.");
+      body = `${lessonRows || empty("لا دروس بعد.")}<h2>ملفات الدروس</h2>${fileRows}`;
+    } else if (screen === "exams") {
+      const examRows = examsError ? empty("تعذر جلب الامتحانات.")
+        : exams?.length ? exams.slice(0, 20).map((e) => `<div class="card">
+            <div class="title">${esc(e.titleAr || "امتحان سابق")}</div>
+            <div class="muted">${esc([e.examYear, e.examType].filter(Boolean).join(" · "))}${e.questionsCount ? ` · ${esc(e.questionsCount)} سؤالًا` : ""}${e.durationMinutes ? ` · ${esc(e.durationMinutes)} دقيقة` : ""}</div>
+            <div class="muted">${e.bestScorePercent === null || e.bestScorePercent === undefined ? "لا محاولة بعد" : `أفضل نتيجة: ${esc(Math.round(Number(e.bestScorePercent)))}٪`}</div>
+          </div>`).join("")
+        : empty(state.examsEmpty || "لا امتحانات منشورة بعد.");
+      const attemptRows = (d.attempts || []).slice(0, 10).map((a) => {
+        const quiz = (d.quizzes || []).find((q) => q.id === a.quiz_id);
+        return `<div class="row"><span>${esc(quiz?.title_ar || "محاولة")}</span><span class="muted">${a.submitted_at ? `${esc(Math.round(Number(a.score ?? 0)))}٪ · ${a.passed ? "ناجح" : "لم يجتز"}` : "قيد الحل"}</span></div>`;
+      }).join("");
+      body = `${examRows}${attemptRows ? `<h2>محاولاتي</h2>${attemptRows}` : ""}
+        <button data-action="openExams" class="secondary">محاكاة اختبار</button>`;
+    } else if (screen === "certs") {
+      const completed = activeEnrollments.filter((e) => {
+        const p = courseProgress(e.course_id);
+        return p.total > 0 && p.done >= p.total;
+      });
+      body = completed.length ? completed.map((e) => {
+        const course = coursesById.get(e.course_id);
+        return course ? `<div class="card"><div class="title">${esc(course.title_ar)}</div>
+          <div class="muted">مؤهل للإصدار · الإصدار غير متصل بعد</div></div>` : "";
+      }).join("") : empty("لا شهادات بعد.");
+    } else if (screen === "schedule") {
+      const reviewDue = (d.mastery || []).filter((x) => x.next_review_at)
+        .sort((a, b) => String(a.next_review_at).localeCompare(String(b.next_review_at)));
+      const weak = [...(d.mastery || [])].sort((a, b) => (a.mastery_score ?? 0) - (b.mastery_score ?? 0)).slice(0, 5);
+      body = `
+        ${reviewDue.length ? reviewDue.slice(0, 10).map((x) =>
+          `<div class="row"><span>مراجعة ${esc(x.topic)}</span><span class="muted">${esc(fmtDate(x.next_review_at))}${new Date(x.next_review_at) <= new Date() ? " · مستحقة" : ""}</span></div>`).join("")
+          : empty("لا مراجعات مجدولة بعد.")}
+        <div class="row"><span>الهدف</span><span class="muted">${esc(m.goal ? statusAr(m.goal) : "غير محدد")}</span></div>
+        <div class="row"><span>موعد الاختبار</span><span class="muted">${m.exam_date ? esc(fmtDate(m.exam_date)) : "غير مدخل"}</span></div>
+        <div class="row"><span>أضعف الموضوعات</span><span class="muted">${weak.length ? esc(weak.map((x) => x.topic).join("، ")) : "لا قياس بعد"}</span></div>
+        <button data-action="onboarding" class="secondary">تحديث الهدف والموعد</button>`;
+    } else if (screen === "orders") {
+      body = (d.orders || []).map((o) =>
+        `<div class="row"><span>${esc(coursesById.get(o.course_id)?.title_ar || "طلب")}</span><span class="muted">${esc(o.total_sar)} ر.س · ${esc(statusAr(o.status))}</span></div>`).join("")
+        || empty("لا طلبات بعد.");
+    } else if (screen === "notifications") {
+      body = (d.notifications || []).map((n) =>
+        `<div class="row"><span>${esc(n.title_ar)}</span>${n.read_at ? "" : '<span class="muted">جديد</span>'}</div>`).join("")
+        || empty("لا إشعارات بعد.");
+    } else if (screen === "support") {
+      body = `${(d.tickets || []).map((t) =>
+        `<div class="row"><span>${esc(t.subject)}</span><span class="muted">${esc(statusAr(t.status))}</span></div>`).join("")
+        || empty("لا تذاكر بعد.")}
+        <button data-action="newTicket" class="secondary">تذكرة جديدة</button>`;
+    } else if (screen === "settings") {
+      body = `
+        <div class="card">
+          <div class="title">${esc(d.profile?.full_name || m.full_name || d.user?.email || "طالب رؤيا أكاديمي")}</div>
+          <div class="muted" dir="ltr">${esc(d.user?.email || "")}</div>
+          <div class="muted">${esc([universityName, levelLabel].filter(Boolean).join(" · ") || "الجامعة والمستوى غير مسجلين")}</div>
+          <div class="muted">إعداد الحساب: ${onboarded ? "مكتمل" : "غير مكتمل"}</div>
+        </div>
+        <button data-action="onboarding" class="secondary">${onboarded ? "تعديل الجامعة والمواد" : "إكمال إعداد الحساب"}</button>
+        <button data-action="settings" class="secondary">إعدادات الحساب على الموقع</button>
+        <button data-action="refresh" class="secondary">تحديث</button>
+        <button data-action="signout" class="secondary">تسجيل الخروج</button>`;
     }
-    const attemptRows = (d.attempts || []).slice(0, 8).map((a) => {
-      const quiz = (d.quizzes || []).find((q) => q.id === a.quiz_id);
-      return `<div class="row"><span>${esc(quiz?.title_ar || "محاولة اختبار")}</span><span class="muted">${a.submitted_at ? `${esc(Math.round(Number(a.score ?? 0)))}٪ · ${a.passed ? "ناجح" : "لم يجتز"}` : "قيد الحل"}</span></div>`;
-    }).join("");
-
-    // --- certificates: eligibility only, issuance not connected (as web) ---
-    const completedCourses = activeEnrollments.filter((e) => {
-      const p = courseProgress(e.course_id);
-      return p.total > 0 && p.done >= p.total;
-    });
-    const certSection = completedCourses.length
-      ? completedCourses.map((e) => {
-          const course = coursesById.get(e.course_id);
-          return course ? `<div class="card"><div class="title">${esc(course.title_ar)}</div>
-            <div class="muted">أكملت كل الدروس المنشورة في هذه المادة · مؤهل للإصدار</div></div>` : "";
-        }).join("") +
-        '<p class="muted">نظام إصدار الشهادات وتنزيلها غير متصل بعد؛ لن نعرض شهادة غير صادرة فعليًا.</p>'
-      : '<p class="muted">لا شهادات بعد. عند إكمال كل دروس مادة منشورة ستظهر هنا حالة أهليتك للشهادة.</p>';
-
-    // --- schedule: mastery review dates + goal/exam date from metadata ---
-    const reviewDue = (d.mastery || [])
-      .filter((x) => x.next_review_at)
-      .sort((a, b) => String(a.next_review_at).localeCompare(String(b.next_review_at)));
-    const weak = [...(d.mastery || [])]
-      .sort((a, b) => (a.mastery_score ?? 0) - (b.mastery_score ?? 0)).slice(0, 5);
-    const scheduleSection = `
-      ${reviewDue.length
-        ? reviewDue.slice(0, 8).map((x) => `<div class="row"><span>مراجعة ${esc(x.topic)}</span><span class="muted">${esc(fmtDate(x.next_review_at))}${new Date(x.next_review_at) <= new Date() ? " · مستحقة الآن" : ""}</span></div>`).join("")
-        : '<p class="muted">لا مواعيد مراجعة مجدولة بعد؛ تُجدول بعد قياس إتقانك بالأسئلة.</p>'}
-      <div class="row"><span>هدفك</span><span class="muted">${esc(m.goal ? statusAr(m.goal) : "لم يُحدد بعد")}</span></div>
-      <div class="row"><span>موعد اختبارك</span><span class="muted">${m.exam_date ? esc(fmtDate(m.exam_date)) : "لم يُدخل بعد"}</span></div>
-      <div class="row"><span>أضعف موضوعاتك الآن</span><span class="muted">${weak.length ? esc(weak.map((x) => x.topic).join("، ")) : "لا قياس بعد"}</span></div>
-      <button data-action="onboarding" class="secondary">تحديث الهدف والموعد</button>`;
-
-    // --- course files: real code-lab files, opened in the editor section ---
-    let fileSection;
-    if (filesError) {
-      fileSection = '<p class="muted">تعذر جلب ملفاتك من مختبر الشيفرة الآن (قد لا تكون جداوله مطبقة بعد). حدّث اللوحة لاحقًا.</p>';
-    } else if (files?.length) {
-      fileSection = files.slice(0, 20).map((f) => `<div class="row">
-          <span dir="ltr">${esc(f.name)}</span>
-          <span class="muted">${esc(f.language || "")}${f.lesson_slug ? ` · درس ${esc(f.lesson_slug)}` : ""}</span>
-          <button data-action="openFile" data-id="${esc(f.id)}" class="mini">فتح في المحرر</button></div>`).join("");
-    } else {
-      fileSection = '<p class="muted">لا ملفات بعد في مختبر الشيفرة. ملفاتك المحفوظة من الدروس ستظهر هنا وتفتح في قسم المحرر.</p>';
-    }
-
-    const orderRows = (d.orders || []).slice(0, 8).map((o) =>
-      `<div class="row"><span>${esc(coursesById.get(o.course_id)?.title_ar || "طلب")}</span><span class="muted">${esc(o.total_sar)} ر.س · ${esc(statusAr(o.status))}</span></div>`).join("");
-    const ticketRows = (d.tickets || []).slice(0, 8).map((t) =>
-      `<div class="row"><span>${esc(t.subject)}</span><span class="muted">${esc(statusAr(t.status))}</span></div>`).join("");
-    const notifRows = (d.notifications || []).slice(0, 5).map((n) =>
-      `<div class="row"><span>${esc(n.title_ar)}</span>${n.read_at ? "" : '<span class="muted">جديد</span>'}</div>`).join("");
-    body = `
-      ${profileCard}
-      <button data-action="editor">فتح المحرر</button>
-      <h2>موادي</h2>
-      ${courseRows || '<p class="muted">لا توجد مواد مسجلة بعد.</p>'}
-      <h2>دروس تابعتها — مشغل الدروس</h2>
-      ${lessonRows || '<p class="muted">لم تبدأ أي درس بعد. افتح مادة من الأعلى لبدء أول درس.</p>'}
-      <h2>الامتحانات السابقة ومحاكاة الاختبارات</h2>
-      ${examSection}
-      ${attemptRows ? `<h2>محاولاتي</h2>${attemptRows}` : ""}
-      <h2>الجدول والخطة</h2>
-      ${scheduleSection}
-      <h2>الشهادات</h2>
-      ${certSection}
-      <h2>ملفاتي — تفتح في قسم المحرر</h2>
-      ${fileSection}
-      <h2>طلباتي</h2>
-      ${orderRows || '<p class="muted">لا توجد طلبات.</p>'}
-      <h2>الإشعارات</h2>
-      ${notifRows || '<p class="muted">لا إشعارات.</p>'}
-      <h2>الدعم</h2>
-      ${ticketRows || '<p class="muted">لا توجد تذاكر دعم.</p>'}
-      <button data-action="newTicket" class="secondary">تذكرة دعم جديدة</button>
-      <h2>الإعدادات</h2>
-      <button data-action="settings" class="secondary">إعدادات الحساب على الموقع</button>
-      <button data-action="refresh" class="secondary">تحديث اللوحة</button>
-      <button data-action="signout" class="secondary">تسجيل الخروج</button>`;
   }
   return `<!DOCTYPE html>
 <html lang="ar" dir="rtl">
@@ -404,7 +377,10 @@ function dashboardHtml(state) {
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';">
 <style>
   body{font-family:system-ui,sans-serif;padding:14px;color:var(--vscode-foreground);background:var(--vscode-sideBar-background)}
-  h1{font-size:17px;margin:0 0 4px} h2{font-size:13px;margin:18px 0 8px;color:var(--vscode-descriptionForeground)}
+  h1{font-size:16px;margin:0 0 10px} h2{font-size:13px;margin:16px 0 8px;color:var(--vscode-descriptionForeground)}
+  nav{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px}
+  nav button{width:auto;margin:0;padding:5px 11px;font-size:12px;background:var(--vscode-button-secondaryBackground);color:var(--vscode-button-secondaryForeground)}
+  nav button.active{background:#0b3d2e;color:#fff}
   .muted{color:var(--vscode-descriptionForeground);font-size:12px;line-height:1.7}
   .error{color:var(--vscode-errorForeground);line-height:1.7}
   button{display:block;width:100%;margin:8px 0;padding:9px 12px;border:0;border-radius:999px;background:#0b3d2e;color:#fff;font-weight:700;cursor:pointer}
@@ -419,7 +395,7 @@ function dashboardHtml(state) {
 </style></head>
 <body>
 <h1>رؤيا أكاديمي</h1>
-<p class="muted">لوحة الطالب — والمحرر قسم مستقل تفتحه عند الحاجة.</p>
+${nav}
 ${body}
 <script>
   const vscode = acquireVsCodeApi();
@@ -431,6 +407,7 @@ ${body}
       slug: button.dataset.slug || null,
       lesson: button.dataset.lesson || null,
       id: button.dataset.id || null,
+      screen: button.dataset.screen || null,
     });
   });
 </script>
@@ -438,7 +415,8 @@ ${body}
 }
 
 async function render(state) {
-  if (viewRef) viewRef.webview.html = dashboardHtml(state);
+  lastState = state;
+  if (viewRef) viewRef.webview.html = dashboardHtml({ ...state, screen: currentScreen });
 }
 
 async function refreshDashboard() {
@@ -526,6 +504,9 @@ function openExternal(path) {
 
 async function onMessage(message) {
   switch (message.action) {
+    case "nav":
+      if (message.screen) { currentScreen = message.screen; if (lastState) await render(lastState); }
+      return undefined;
     case "google": return signInBrowser();
     case "email": return signInEmail();
     case "signout":
