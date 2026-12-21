@@ -131,7 +131,7 @@ jobs:
             Write-Host "Built-in extension present: $ext"
           }
           $dashboardJs = Get-Content (Join-Path $installDir 'resources\app\extensions\ruya-dashboard\extension.js') -Raw -Encoding UTF8
-          foreach ($marker in @('الرئيسية','موادي','دروسي','امتحاناتي','شهاداتي','جدولي','طلباتي','إشعاراتي','الدعم','الإعدادات','openLesson','openFile')) {
+          foreach ($marker in @('الرئيسية','مقرراتي','الجدول','الاختبارات','الشهادات','الطلبات','الإشعارات','الدعم','الإعدادات','أكمل من حيث توقفت','الملف الشخصي','openLesson')) {
             if ($dashboardJs -notmatch [regex]::Escape($marker)) { throw "ruya-dashboard parity marker missing: $marker" }
             Write-Host "ruya-dashboard parity marker present: $marker"
           }
