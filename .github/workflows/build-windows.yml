@@ -1,4 +1,4 @@
-name: Build Code-OSS Windows x64
+name: Build Ruya Academy Windows x64
 on:
   workflow_dispatch:
 permissions:
@@ -38,12 +38,13 @@ jobs:
       - name: Package zip
         shell: pwsh
         run: |
-          if (Test-Path ..\VSCode-win32-x64) { Compress-Archive -Path ..\VSCode-win32-x64\* -DestinationPath Code-OSS-win32-x64.zip }
-          elseif (Test-Path ..\VSCode-win32-x64-min) { Compress-Archive -Path ..\VSCode-win32-x64-min\* -DestinationPath Code-OSS-win32-x64.zip }
-          else { Get-ChildItem ..; throw "Build output folder not found" }
-          Get-Item Code-OSS-win32-x64.zip | Select-Object Name,Length
+          $out = Get-ChildItem .. -Directory | Where-Object { $_.Name -match 'win32-x64' } | Select-Object -First 1
+          if (-not $out) { Get-ChildItem ..; throw "Build output folder not found" }
+          Write-Host "Output: $($out.FullName)"
+          Compress-Archive -Path (Join-Path $out.FullName '*') -DestinationPath Ruya-Academy-win32-x64.zip
+          Get-Item Ruya-Academy-win32-x64.zip | Select-Object Name,Length
       - uses: actions/upload-artifact@v4
         with:
-          name: Code-OSS-win32-x64
-          path: Code-OSS-win32-x64.zip
+          name: Ruya-Academy-win32-x64
+          path: Ruya-Academy-win32-x64.zip
           if-no-files-found: error
