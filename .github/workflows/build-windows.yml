@@ -2,7 +2,7 @@ name: Build Ruya Academy Windows x64
 on:
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 jobs:
   windows:
     runs-on: windows-latest
@@ -116,3 +116,17 @@ jobs:
             Ruya-Academy-Setup-x64.exe
             update-manifest.json
           if-no-files-found: error
+      - name: Publish installer to GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "desktop-v${{ github.run_number }}"
+          $notes = "رؤيا أكاديمي Windows x64 installer. Direct download: Ruya-Academy-Setup-x64.exe"
+          gh release create $tag Ruya-Academy-Setup-x64.exe update-manifest.json --title "رؤيا أكاديمي Windows x64 ($tag)" --notes $notes
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "Release $tag may already exist; uploading assets with --clobber"
+            gh release upload $tag Ruya-Academy-Setup-x64.exe update-manifest.json --clobber
+            if ($LASTEXITCODE -ne 0) { throw "gh release publish failed $LASTEXITCODE" }
+          }
+          gh release view $tag --json url,assets --jq ".url, (.assets[] | .name + \" \" + (.size|tostring) + \" \" + .url)"
