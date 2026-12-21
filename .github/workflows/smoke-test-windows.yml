@@ -121,6 +121,11 @@ jobs:
           if ($extensions.Stderr) { Write-Host "stderr: $($extensions.Stderr)" }
           if ($extensions.ExitCode -ne 0) { throw "--list-extensions failed with exit code $($extensions.ExitCode)" }
 
+          foreach ($ext in @('ruya-updater','ruya-dashboard')) {
+            $extPath = Join-Path $installDir "resources\app\extensions\$ext\extension.js"
+            if (-not (Test-Path $extPath)) { throw "Built-in extension missing: $ext" }
+            Write-Host "Built-in extension present: $ext"
+          }
           "MAIN_EXE=$($exe.FullName)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
           @(
             '## Smoke test results'
