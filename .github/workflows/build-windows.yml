@@ -35,16 +35,24 @@ jobs:
           $signtool.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Build VS Code win32 x64 (minified)
         run: pnpm run gulp vscode-win32-x64-min
-      - name: Package zip
+      - name: Package 7z ultra (strip maps/tests)
         shell: pwsh
         run: |
           $out = Get-ChildItem .. -Directory | Where-Object { $_.Name -match 'win32-x64' } | Select-Object -First 1
           if (-not $out) { Get-ChildItem ..; throw "Build output folder not found" }
           Write-Host "Output: $($out.FullName)"
-          Compress-Archive -Path (Join-Path $out.FullName '*') -DestinationPath Ruya-Academy-win32-x64.zip
-          Get-Item Ruya-Academy-win32-x64.zip | Select-Object Name,Length
+          $before = (Get-ChildItem $out.FullName -Recurse -File | Measure-Object Length -Sum).Sum
+          Get-ChildItem $out.FullName -Recurse -File -Include *.map,*.pdb | Remove-Item -Force
+          Get-ChildItem (Join-Path $out.FullName 'resources\app\extensions') -Directory -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'test' -or $_.Name -eq 'tests' } | Sort-Object { $_.FullName.Length } -Descending | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+          $after = (Get-ChildItem $out.FullName -Recurse -File | Measure-Object Length -Sum).Sum
+          Write-Host "Stripped: $([math]::Round(($before-$after)/1MB,1)) MB"
+          $seven = "C:\Program Files\7-Zip\7z.exe"
+          if (-not (Test-Path $seven)) { choco install 7zip -y --no-progress }
+          & $seven a -t7z -mx=9 -m0=lzma2 -md=128m -mfb=273 -ms=on -mmt=on Ruya-Academy-win32-x64.7z (Join-Path $out.FullName '*')
+          if ($LASTEXITCODE -ne 0) { throw "7z failed $LASTEXITCODE" }
+          Get-Item Ruya-Academy-win32-x64.7z | Select-Object Name,Length
       - uses: actions/upload-artifact@v4
         with:
           name: Ruya-Academy-win32-x64
-          path: Ruya-Academy-win32-x64.zip
+          path: Ruya-Academy-win32-x64.7z
           if-no-files-found: error
