@@ -55,6 +55,11 @@ jobs:
             if (-not (Test-Path (Join-Path $extDest 'extension.js'))) { throw "$ext injection failed" }
             Write-Host "Injected built-in extension: $ext"
           }
+          $dashPkg = Get-Content (Join-Path $outDir 'resources\app\extensions\ruya-dashboard\package.json') -Raw | ConvertFrom-Json
+          if (-not $dashPkg.contributes.viewsContainers.activitybar) { throw 'ruya-dashboard activity bar container missing' }
+          if (-not (Test-Path (Join-Path $outDir 'resources\app\extensions\ruya-dashboard\media\icon.svg'))) { throw 'ruya-dashboard icon missing' }
+          if (-not ($dashPkg.contributes.commands | Where-Object { $_.command -eq 'ruya.openDashboard' })) { throw 'ruya.openDashboard command missing' }
+          Write-Host 'ruya-dashboard contribution verified: activity bar icon + dashboard command'
 
           function Get-TreeManifest([string]$Root) {
             $map = [ordered]@{}
