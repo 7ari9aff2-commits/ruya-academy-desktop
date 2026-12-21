@@ -35,6 +35,126 @@ jobs:
           $signtool.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Build VS Code win32 x64 (minified)
         run: pnpm run gulp vscode-win32-x64-min
+      - name: Inject ruya-updater, file manifest, delta package vs previous release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Get-ChildItem .. -Directory | Where-Object { $_.Name -match 'win32-x64' } | Select-Object -First 1
+          if (-not $out) { throw "Build output folder not found" }
+          $outDir = $out.FullName
+          # Strip before manifesting so manifest/delta match the installer tree.
+          Get-ChildItem $outDir -Recurse -File -Include *.map,*.pdb | Remove-Item -Force
+          Get-ChildItem (Join-Path $outDir 'resources\app\extensions') -Directory -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'test' -or $_.Name -eq 'tests' } | Sort-Object { $_.FullName.Length } -Descending | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+          # Bundle the delta updater as a built-in extension.
+          $extDest = Join-Path $outDir 'resources\app\extensions\ruya-updater'
+          New-Item -ItemType Directory -Force $extDest | Out-Null
+          Copy-Item 'build\ruya-updater\*' $extDest -Recurse -Force
+          if (-not (Test-Path (Join-Path $extDest 'extension.js'))) { throw 'ruya-updater injection failed' }
+
+          function Get-TreeManifest([string]$Root) {
+            $map = [ordered]@{}
+            Get-ChildItem $Root -Recurse -File | ForEach-Object {
+              $rel = $_.FullName.Substring($Root.Length).TrimStart('\') -replace '\\','/'
+              if ($rel -match '^unins') { return }
+              $map[$rel] = [ordered]@{ sha256 = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(); size = $_.Length }
+            }
+            return $map
+          }
+
+          $current = Get-TreeManifest $outDir
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          [ordered]@{ version = $version; commit = $env:GITHUB_SHA; platform = 'win32-x64'; files = $current } |
+            ConvertTo-Json -Depth 5 | Set-Content files-manifest.json -Encoding UTF8
+          Write-Host "Current tree: $($current.Count) files"
+
+          # Previous desktop release (baseline for the delta).
+          $releases = gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=20" | ConvertFrom-Json
+          $prev = $releases | Where-Object { $_.tag_name -like 'desktop-v*' -and -not $_.draft } |
+            Sort-Object published_at -Descending | Select-Object -First 1
+          if (-not $prev) { Write-Host 'No previous release; delta skipped.'; exit 0 }
+          Write-Host "Previous release: $($prev.tag_name)"
+          New-Item -ItemType Directory -Force prev-release | Out-Null
+          gh release download $prev.tag_name --dir prev-release --clobber
+          $prevManifest = Get-Content prev-release\update-manifest.json -Raw | ConvertFrom-Json
+          $prevCommit = $prevManifest.commit
+          $prevTree = $null
+          if (Test-Path prev-release\files-manifest.json) {
+            $prevFiles = (Get-Content prev-release\files-manifest.json -Raw | ConvertFrom-Json).files
+            $prev = [ordered]@{}
+            foreach ($prop in $prevFiles.PSObject.Properties) { $prev[$prop.Name] = $prop.Value }
+          } else {
+            # Baseline release predates file manifests: install it and hash its tree.
+            $prevDir = 'C:\RuyaPrev'
+            if (Test-Path $prevDir) { Remove-Item $prevDir -Recurse -Force }
+            $proc = Start-Process -FilePath "$PWD\prev-release\Ruya-Academy-Setup-x64.exe" -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',"/DIR=$prevDir") -Wait -PassThru
+            if ($proc.ExitCode -ne 0) { throw "Previous installer failed $($proc.ExitCode)" }
+            $prevTree = $prevDir
+            $prev = Get-TreeManifest $prevDir
+          }
+          Write-Host "Previous tree: $($prev.Count) files, commit $prevCommit"
+
+          $changed = @()
+          foreach ($rel in $current.Keys) {
+            if (-not $prev.Contains($rel) -or $prev[$rel].sha256 -ne $current[$rel].sha256) { $changed += $rel }
+          }
+          $deletions = @($prev.Keys | Where-Object { -not $current.Contains($_) })
+          Write-Host "Delta: $($changed.Count) changed/new, $($deletions.Count) deletions"
+
+          $stage = Join-Path $PWD 'delta-stage'
+          if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+          New-Item -ItemType Directory -Force (Join-Path $stage 'files') | Out-Null
+          $fileEntries = @()
+          foreach ($rel in $changed) {
+            $src = Join-Path $outDir ($rel -replace '/','\')
+            $dst = Join-Path (Join-Path $stage 'files') ($rel -replace '/','\')
+            New-Item -ItemType Directory -Force (Split-Path $dst -Parent) | Out-Null
+            Copy-Item -LiteralPath $src -Destination $dst -Force
+            $fileEntries += [ordered]@{ path = $rel; sha256 = $current[$rel].sha256; size = $current[$rel].size }
+          }
+          [ordered]@{
+            fromCommit = $prevCommit; toCommit = $env:GITHUB_SHA; version = $version
+            files = $fileEntries; deletions = $deletions
+          } | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $stage 'delta.json') -Encoding UTF8
+          if (Test-Path Ruya-Academy-Delta-win32-x64.zip) { Remove-Item Ruya-Academy-Delta-win32-x64.zip -Force }
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath Ruya-Academy-Delta-win32-x64.zip -CompressionLevel Optimal
+          $deltaItem = Get-Item Ruya-Academy-Delta-win32-x64.zip
+          $deltaSha = (Get-FileHash $deltaItem.FullName -Algorithm SHA256).Hash.ToLower()
+          Write-Host "Delta package: $($deltaItem.Length) bytes sha256=$deltaSha"
+          "DELTA_SIZE=$($deltaItem.Length)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "DELTA_SHA256=$deltaSha" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "DELTA_FROM=$prevCommit" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          @('## Delta update package','',
+            "- Base: ``$prevCommit`` -> ``$env:GITHUB_SHA``",
+            "- Changed/new files: $($changed.Count), deletions: $($deletions.Count)",
+            "- Delta size: **$([math]::Round($deltaItem.Length/1MB,2)) MB** ($($deltaItem.Length) bytes)") |
+            Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+          # Simulation: apply the delta onto a copy of the previous tree and
+          # verify the result matches the current tree manifest exactly.
+          if ($prevTree) {
+            $sim = 'C:\RuyaDeltaSim'
+            if (Test-Path $sim) { Remove-Item $sim -Recurse -Force }
+            Copy-Item $prevTree $sim -Recurse -Force
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $extDest 'apply-update.ps1') -Mode delta -StagingDir $stage -InstallDir $sim
+            if ($LASTEXITCODE -ne 0) { throw "Delta apply simulation failed $LASTEXITCODE" }
+            $simManifest = Get-TreeManifest $sim
+            if ($simManifest.Count -ne $current.Count) { throw "Simulated tree file count $($simManifest.Count) != current $($current.Count)" }
+            foreach ($rel in $current.Keys) {
+              if (-not $simManifest.Contains($rel) -or $simManifest[$rel].sha256 -ne $current[$rel].sha256) {
+                throw "Simulated tree mismatch: $rel"
+              }
+            }
+            Write-Host 'Delta apply simulation: PASS (tree matches current build)'
+            '- Delta apply simulation on previous tree: PASS' | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          } else {
+            foreach ($entry in $fileEntries) {
+              $staged = Join-Path (Join-Path $stage 'files') ($entry.path -replace '/','\')
+              if ((Get-FileHash $staged -Algorithm SHA256).Hash.ToLower() -ne $entry.sha256) { throw "Staged hash mismatch $($entry.path)" }
+            }
+            Write-Host 'Delta logical verification: PASS'
+          }
       - name: Package EXE installer (Inno Setup, strip maps/tests)
         shell: pwsh
         run: |
@@ -99,6 +219,8 @@ jobs:
         run: |
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $sha = (Get-FileHash Ruya-Academy-Setup-x64.exe -Algorithm SHA256).Hash.ToLower()
+          $tag = "desktop-v${{ github.run_number }}"
+          $base = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag"
           $manifest = [ordered]@{
             version = $version
             commit = $env:GITHUB_SHA
@@ -106,7 +228,17 @@ jobs:
             quality = "stable"
             file = "Ruya-Academy-Setup-x64.exe"
             sha256 = $sha
+            url = "$base/Ruya-Academy-Setup-x64.exe"
             timestamp = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+          }
+          if ($env:DELTA_SHA256) {
+            $manifest.delta = [ordered]@{
+              file = "Ruya-Academy-Delta-win32-x64.zip"
+              url = "$base/Ruya-Academy-Delta-win32-x64.zip"
+              sha256 = $env:DELTA_SHA256
+              fromCommit = $env:DELTA_FROM
+              size = [long]$env:DELTA_SIZE
+            }
           }
           $manifest | ConvertTo-Json | Set-Content update-manifest.json -Encoding UTF8
           Get-Content update-manifest.json
@@ -116,6 +248,8 @@ jobs:
           path: |
             Ruya-Academy-Setup-x64.exe
             update-manifest.json
+            files-manifest.json
+            Ruya-Academy-Delta-win32-x64.zip
           if-no-files-found: error
       - name: Publish installer to GitHub Release
         shell: pwsh
@@ -124,10 +258,10 @@ jobs:
         run: |
           $tag = "desktop-v${{ github.run_number }}"
           $notes = "رؤيا أكاديمي Windows x64 installer. Direct download: Ruya-Academy-Setup-x64.exe"
-          gh release create $tag Ruya-Academy-Setup-x64.exe update-manifest.json --title "رؤيا أكاديمي Windows x64 ($tag)" --notes $notes
+          gh release create $tag Ruya-Academy-Setup-x64.exe update-manifest.json files-manifest.json Ruya-Academy-Delta-win32-x64.zip --title "رؤيا أكاديمي Windows x64 ($tag)" --notes $notes
           if ($LASTEXITCODE -ne 0) {
             Write-Host "Release $tag may already exist; uploading assets with --clobber"
-            gh release upload $tag Ruya-Academy-Setup-x64.exe update-manifest.json --clobber
+            gh release upload $tag Ruya-Academy-Setup-x64.exe update-manifest.json files-manifest.json Ruya-Academy-Delta-win32-x64.zip --clobber
             if ($LASTEXITCODE -ne 0) { throw "gh release publish failed $LASTEXITCODE" }
           }
           gh release view $tag
