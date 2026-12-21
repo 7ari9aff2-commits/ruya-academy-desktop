@@ -16,7 +16,7 @@ enableNodeCompileCache('main');
 if (process.argv.includes('--ruya-shell')) {
 	const { dirname, join } = await import('node:path');
 	const { fileURLToPath, pathToFileURL } = await import('node:url');
-	const shellMain = join(dirname(fileURLToPath(import.meta.url)), 'ruya-shell', 'main.js');
+	const shellMain = join(dirname(fileURLToPath(import.meta.url)), 'ruya-shell', 'main.cjs');
 	await import(pathToFileURL(shellMain).href);
 } else {
 	await import('./mainImpl.js');
