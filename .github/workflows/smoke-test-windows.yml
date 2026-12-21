@@ -160,7 +160,7 @@ jobs:
           Write-Host "Main process alive: $([bool]$alive)"
           Write-Host "Processes with same name: $($children.Count)"
           $children | ForEach-Object { Write-Host "Window: PID $($_.Id) title=[$($_.MainWindowTitle)]" }
-          $exeName=[IO.Path]::GetFileName($env:MAIN_EXE); if ($exeName -match '[^\x00-\x7F]') { throw "Exe name is not ASCII: $exeName" }; if (-not $alive) { throw "App process exited within 25s" }
+          $exeName=[IO.Path]::GetFileName($env:MAIN_EXE); if ($exeName -match '[^\x00-\x7F]') { throw "Exe name is not ASCII: $exeName" }; if (-not $alive) { throw "App process exited within 25s" }; $titled=@($children | Where-Object { $_.MainWindowTitle }); Write-Host "Windows with title: $($titled.Count)"; if ($titled.Count -eq 0) { throw "No main window with title appeared within 25s" }
           $children | Select-Object Id,ProcessName,WorkingSet64 | Format-Table -AutoSize | Out-String | Write-Host
           if ($alive) {
             '- Brief launch (25s, process stayed alive): PASS' |
