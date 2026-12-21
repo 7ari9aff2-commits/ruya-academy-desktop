@@ -24,6 +24,14 @@
 	"win32x64UserAppId": "{{9CBD472C-00DA-4EC6-9555-4B0841285E25}}",
 	"win32arm64UserAppId": "{{BC132AEB-2D05-4F0E-AC4D-589AD89C3CCD}}",
 	"win32AppUserModelId": "Ruya.Academy",
+	"win32ContextMenu": {
+		"x64": {
+			"clsid": "{2DE4C165-8049-409A-9582-FA527AB946B6}"
+		},
+		"arm64": {
+			"clsid": "{65752E54-5EF7-4ADA-99B7-1D62839B8A56}"
+		}
+	},
 	"win32ShellNameShort": "رؤيا أكاديمي",
 	"win32TunnelServiceMutex": "ruyaacademy-tunnelservice",
 	"win32TunnelMutex": "ruyaacademy-tunnel",
