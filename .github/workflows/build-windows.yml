@@ -93,8 +93,26 @@ jobs:
           & $iscc installer.iss
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed $LASTEXITCODE" }
           Get-Item Ruya-Academy-Setup-x64.exe | Select-Object Name,Length
+      - name: Generate update manifest
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $sha = (Get-FileHash Ruya-Academy-Setup-x64.exe -Algorithm SHA256).Hash.ToLower()
+          $manifest = [ordered]@{
+            version = $version
+            commit = $env:GITHUB_SHA
+            platform = "win32-x64"
+            quality = "stable"
+            file = "Ruya-Academy-Setup-x64.exe"
+            sha256 = $sha
+            timestamp = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+          }
+          $manifest | ConvertTo-Json | Set-Content update-manifest.json -Encoding UTF8
+          Get-Content update-manifest.json
       - uses: actions/upload-artifact@v4
         with:
           name: Ruya-Academy-Setup-x64
-          path: Ruya-Academy-Setup-x64.exe
+          path: |
+            Ruya-Academy-Setup-x64.exe
+            update-manifest.json
           if-no-files-found: error
