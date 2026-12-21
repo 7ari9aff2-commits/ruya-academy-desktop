@@ -47,19 +47,15 @@ jobs:
           # Strip before manifesting so manifest/delta match the installer tree.
           Get-ChildItem $outDir -Recurse -File -Include *.map,*.pdb | Remove-Item -Force
           Get-ChildItem (Join-Path $outDir 'resources\app\extensions') -Directory -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'test' -or $_.Name -eq 'tests' } | Sort-Object { $_.FullName.Length } -Descending | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-          # Bundle the delta updater as a built-in extension.
-          foreach ($ext in @('ruya-updater','ruya-dashboard')) {
-            $extDest = Join-Path $outDir "resources\app\extensions\$ext"
-            New-Item -ItemType Directory -Force $extDest | Out-Null
-            Copy-Item "build\$ext\*" $extDest -Recurse -Force
-            if (-not (Test-Path (Join-Path $extDest 'extension.js'))) { throw "$ext injection failed" }
-            Write-Host "Injected built-in extension: $ext"
+          # Dashboard shell is the application window; editor is a section
+          # inside it. Shell code lives beside the workbench main process.
+          $shellDest = Join-Path $outDir 'resources\app\out\ruya-shell'
+          New-Item -ItemType Directory -Force $shellDest | Out-Null
+          Copy-Item "build\ruya-shell\*" $shellDest -Recurse -Force
+          foreach ($f in @('main.js','preload.js','dashboard.js','updater.js','embed.ps1','apply-update.ps1')) {
+            if (-not (Test-Path (Join-Path $shellDest $f))) { throw "ruya-shell file missing: $f" }
           }
-          $dashPkg = Get-Content (Join-Path $outDir 'resources\app\extensions\ruya-dashboard\package.json') -Raw | ConvertFrom-Json
-          if (-not $dashPkg.contributes.viewsContainers.activitybar) { throw 'ruya-dashboard activity bar container missing' }
-          if (-not (Test-Path (Join-Path $outDir 'resources\app\extensions\ruya-dashboard\media\icon.svg'))) { throw 'ruya-dashboard icon missing' }
-          if (-not ($dashPkg.contributes.commands | Where-Object { $_.command -eq 'ruya.openDashboard' })) { throw 'ruya.openDashboard command missing' }
-          Write-Host 'ruya-dashboard contribution verified: activity bar icon + dashboard command'
+          Write-Host 'ruya-shell injected: dashboard shell + embedded editor section'
           foreach ($copilot in @('copilot','copilot-chat')) {
             $copilotDir = Join-Path $outDir "resources\app\extensions\$copilot"
             if (Test-Path $copilotDir) { Remove-Item $copilotDir -Recurse -Force; Write-Host "Removed built-in $copilot extension" }
@@ -149,7 +145,7 @@ jobs:
             $sim = 'C:\RuyaDeltaSim'
             if (Test-Path $sim) { Remove-Item $sim -Recurse -Force }
             Copy-Item $prevTree $sim -Recurse -Force
-            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $extDest 'apply-update.ps1') -Mode delta -StagingDir $stage -InstallDir $sim
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $shellDest 'apply-update.ps1') -Mode delta -StagingDir $stage -InstallDir $sim
             if ($LASTEXITCODE -ne 0) { throw "Delta apply simulation failed $LASTEXITCODE" }
             $simManifest = Get-TreeManifest $sim
             if ($simManifest.Count -ne $current.Count) { throw "Simulated tree file count $($simManifest.Count) != current $($current.Count)" }
@@ -219,12 +215,12 @@ jobs:
           Source: "$seedSettings"; DestDir: "{userappdata}\Ruya Academy\User"; DestName: "settings.json"; Flags: onlyifdoesntexist
 
           [Icons]
-          Name: "{group}\رؤيا أكاديمي"; Filename: "{app}\$($exe.Name)"
-          Name: "{autodesktop}\رؤيا أكاديمي"; Filename: "{app}\$($exe.Name)"; Tasks: desktopicon
+          Name: "{group}\رؤيا أكاديمي"; Filename: "{app}\$($exe.Name)"; Parameters: "--ruya-shell"
+          Name: "{autodesktop}\رؤيا أكاديمي"; Filename: "{app}\$($exe.Name)"; Parameters: "--ruya-shell"; Tasks: desktopicon
 
           [Run]
           Filename: "{sys}\icacls.exe"; Parameters: """{app}"" /grant *S-1-15-2-1:(OI)(CI)(RX) /T /C /Q"; Flags: runhidden waituntilterminated
-          Filename: "{app}\$($exe.Name)"; Description: "Launch رؤيا أكاديمي"; Flags: nowait postinstall skipifsilent
+          Filename: "{app}\$($exe.Name)"; Parameters: "--ruya-shell"; Description: "Launch رؤيا أكاديمي"; Flags: nowait postinstall skipifsilent
           "@
           Set-Content -Path installer.iss -Value $iss -Encoding UTF8
           & $iscc installer.iss
