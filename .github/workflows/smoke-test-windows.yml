@@ -141,7 +141,7 @@ jobs:
           if (-not (Test-Path (Join-Path $dashDir 'media\icon.svg'))) { throw 'ruya-dashboard activity bar icon missing in installed app' }
           if (-not ($dashPkg.contributes.commands | Where-Object { $_.command -eq 'ruya.openDashboard' })) { throw 'ruya.openDashboard command not contributed' }
           if ($dashboardJs -notmatch 'registerCommand\("ruya\.openDashboard"') { throw 'ruya.openDashboard not registered in extension.js' }
-          foreach ($marker in @('createWebviewPanel','ruya.dashboardPanel','loginCard','closeWelcomeTabs','تسجيل الدخول','البريد الإلكتروني','كلمة المرور')) { if ($dashboardJs -notmatch [regex]::Escape($marker)) { throw "full-panel dashboard marker missing: $marker" } }
+          foreach ($marker in @('createWebviewPanel','ruya.dashboardPanel','loginCard','closeWelcomeTabs','تسجيل الدخول','البريد الإلكتروني','كلمة المرور','enterDashboardMode','enterEditorMode','المحرر','لوحة الطالب','workbench.activityBar.location')) { if ($dashboardJs -notmatch [regex]::Escape($marker)) { throw "full-panel dashboard marker missing: $marker" } }
           if ($product.defaultSettings.'chat.disableAIFeatures' -ne $true) { throw 'Copilot chat not disabled by default' }
           Write-Host 'ruya-dashboard verified: activity bar icon, command registered, full-panel startup dashboard, Copilot disabled'
           "MAIN_EXE=$($exe.FullName)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
@@ -206,6 +206,8 @@ jobs:
           $gfx.CopyFromScreen($bounds.Location,[System.Drawing.Point]::Empty,$bounds.Size)
           $bmp.Save("$PWD\ruya-dashboard.png",[System.Drawing.Imaging.ImageFormat]::Png)
           $gfx.Dispose(); $bmp.Dispose()
+          $settingsPath = Join-Path $userData 'User\settings.json'
+          if (Test-Path $settingsPath) { $settings = Get-Content $settingsPath -Raw; Write-Host "User settings: $settings"; if ($settings -notmatch 'activityBar') { throw 'Dashboard mode chrome settings not applied' } } else { throw 'User settings.json not created by dashboard mode' }
           Write-Host "Screenshot captured: $((Get-Item "$PWD\ruya-dashboard.png").Length) bytes $($bounds.Width)x$($bounds.Height)"
           $children | Stop-Process -Force -ErrorAction SilentlyContinue
           Start-Sleep -Seconds 2
