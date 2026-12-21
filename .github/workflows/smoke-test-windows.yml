@@ -135,6 +135,15 @@ jobs:
             if ($dashboardJs -notmatch [regex]::Escape($marker)) { throw "ruya-dashboard parity marker missing: $marker" }
             Write-Host "ruya-dashboard parity marker present: $marker"
           }
+          $dashDir = Join-Path $installDir 'resources\app\extensions\ruya-dashboard'
+          $dashPkg = Get-Content (Join-Path $dashDir 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+          if (-not $dashPkg.contributes.viewsContainers.activitybar) { throw 'ruya-dashboard activity bar container missing in installed app' }
+          if (-not (Test-Path (Join-Path $dashDir 'media\icon.svg'))) { throw 'ruya-dashboard activity bar icon missing in installed app' }
+          if (-not ($dashPkg.contributes.commands | Where-Object { $_.command -eq 'ruya.openDashboard' })) { throw 'ruya.openDashboard command not contributed' }
+          if ($dashboardJs -notmatch 'registerCommand\("ruya\.openDashboard"') { throw 'ruya.openDashboard not registered in extension.js' }
+          if ($dashboardJs -notmatch 'ruya\.firstRunDone') { throw 'first-startup dashboard open missing' }
+          if ($product.defaultSettings.'chat.disableAIFeatures' -ne $true) { throw 'Copilot chat not disabled by default' }
+          Write-Host 'ruya-dashboard verified: activity bar icon, command registered, first-run open, Copilot disabled'
           "MAIN_EXE=$($exe.FullName)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
           @(
             '## Smoke test results'
@@ -187,6 +196,10 @@ jobs:
             '- Brief launch: INCONCLUSIVE (main process exited within 25s on headless runner)' |
               Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           }
+          $logs = Get-ChildItem $userData -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match 'exthost|extension' }
+          $activated = $false
+          foreach ($log in $logs) { if ((Get-Content $log.FullName -Raw -ErrorAction SilentlyContinue) -match 'ruya-dashboard') { $activated = $true; Write-Host "ruya-dashboard mentioned in log: $($log.FullName)" } }
+          if (-not $activated) { Write-Warning 'ruya-dashboard not found in extension host logs (activation not proven)' }
           $children | Stop-Process -Force -ErrorAction SilentlyContinue
           Start-Sleep -Seconds 2
           Write-Host 'Launch check done, processes stopped.'
