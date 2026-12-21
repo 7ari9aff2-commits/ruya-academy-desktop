@@ -3,7 +3,6 @@
 	"nameLong": "رؤيا أكاديمي",
 	"applicationName": "ruya-academy",
 	"quality": "stable",
-	"updateUrl": "https://ruya-academy.vercel.app/api/desktop/update",
 	"dataFolderName": ".ruya-academy",
 	"sharedDataFolderName": ".ruya-academy-shared",
 	"win32MutexName": "ruyaacademy",
