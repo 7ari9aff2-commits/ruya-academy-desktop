@@ -2,7 +2,8 @@
   "activationEvents": [
     "onStartupFinished",
     "onView:ruya.dashboard",
-    "onUri"
+    "onUri",
+    "onCommand:ruya.openDashboard"
   ],
   "categories": [
     "Other"
@@ -76,5 +77,8 @@
   "main": "./extension.js",
   "name": "ruya-dashboard",
   "publisher": "ruya-academy",
-  "version": "1.1.0"
+  "version": "1.2.0",
+  "extensionKind": [
+    "ui"
+  ]
 }
