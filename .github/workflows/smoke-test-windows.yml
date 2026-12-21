@@ -126,13 +126,13 @@ jobs:
           if ($extensions.ExitCode -ne 0) { throw "--list-extensions failed with exit code $($extensions.ExitCode)" }
 
           $shellDir = Join-Path $installDir 'resources\app\out\ruya-shell'
-          foreach ($f in @('main.js','preload.js','dashboard.js','updater.js','embed.ps1','apply-update.ps1')) {
+          foreach ($f in @('main.cjs','preload.cjs','dashboard.cjs','updater.cjs','embed.ps1','apply-update.ps1')) {
             if (-not (Test-Path (Join-Path $shellDir $f))) { throw "ruya-shell file missing: $f" }
           }
           foreach ($ext in @('ruya-updater','ruya-dashboard')) {
             if (Test-Path (Join-Path $installDir "resources\app\extensions\$ext")) { throw "Dashboard/updater must not live in editor: $ext" }
           }
-          $dashboardJs = Get-Content (Join-Path $shellDir 'dashboard.js') -Raw -Encoding UTF8
+          $dashboardJs = Get-Content (Join-Path $shellDir 'dashboard.cjs') -Raw -Encoding UTF8
           foreach ($marker in @('الرئيسية','مقرراتي','الجدول','الاختبارات','الشهادات','الطلبات','الإشعارات','الدعم','الإعدادات','المحرر','تسجيل الدخول')) {
             if ($dashboardJs -notmatch [regex]::Escape($marker)) { throw "shell dashboard marker missing: $marker" }
           }
@@ -178,6 +178,7 @@ jobs:
           $alive = Get-Process -Id $proc.Id -ErrorAction SilentlyContinue
           if (-not $alive) { throw 'Shell process exited within 20s' }
           Write-Host "Shell window title: [$($alive.MainWindowTitle)]"
+          if ($alive.MainWindowTitle -eq 'Error' -or -not $alive.MainWindowTitle) { throw "Shell window failed: title [$($alive.MainWindowTitle)]" }
           Save-Shot 'ruya-dashboard.png'
           # Editor section inside the shell
           Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
