@@ -227,17 +227,18 @@ const statusAr = (value) => STATUS_AR[value] || value || "";
 let currentScreen = "home";
 let lastState = null;
 const SCREENS = [
-  ["home", "الرئيسية"], ["courses", "موادي"], ["lessons", "دروسي"],
-  ["exams", "امتحاناتي"], ["certs", "شهاداتي"], ["schedule", "جدولي"],
-  ["orders", "طلباتي"], ["notifications", "إشعاراتي"], ["support", "الدعم"],
-  ["settings", "الإعدادات"],
+  ["home", "الرئيسية"], ["courses", "مقرراتي"], ["schedule", "الجدول"],
+  ["exams", "الاختبارات"], ["certs", "الشهادات"], ["orders", "الطلبات"],
+  ["notifications", "الإشعارات"], ["support", "الدعم"],
 ];
+const SETTINGS_SCREEN = ["settings", "الإعدادات"];
 
 function dashboardHtml(state) {
   const { signedIn, googleEnabled, data, error, exams, examsError, files, filesError, meta } = state;
   const screen = state.screen || currentScreen;
-  const nav = signedIn && data ? `<nav>${SCREENS.map(([id, label]) =>
-    `<button data-action="nav" data-screen="${id}" class="${screen === id ? "active" : ""}">${label}</button>`).join("")}</nav>` : "";
+  const navBtn = ([id, label]) => `<button data-action="nav" data-screen="${id}" class="${screen === id ? "active" : ""}">${label}</button>`;
+  const nav = signedIn && data ? `<nav>${SCREENS.map(navBtn).join("")}</nav>
+    <nav class="navSettings">${navBtn(SETTINGS_SCREEN)}</nav>` : "";
   let body = "";
   if (!signedIn) {
     body = `
@@ -274,14 +275,31 @@ function dashboardHtml(state) {
     const empty = (t) => `<p class="muted">${t}</p>`;
 
     if (screen === "home") {
-      const doneLessons = (d.progress || []).filter((p) => p.completed_at).length;
-      const unread = (d.notifications || []).filter((n) => !n.read_at).length;
-      const due = (d.mastery || []).filter((x) => x.next_review_at && new Date(x.next_review_at) <= new Date()).length;
+      const last = [...(d.progress || [])].sort((a, b) =>
+        String(b.updated_at || "").localeCompare(String(a.updated_at || "")))[0];
+      const lastLesson = last ? (d.lessons || []).find((l) => l.id === last.lesson_id) : null;
+      const lastCourse = lastLesson ? coursesById.get(lastLesson.course_id)
+        : (d.courses || []).find((c) => activeEnrollments.some((e) => e.course_id === c.id));
+      const due = (d.mastery || []).filter((x) => x.next_review_at && new Date(x.next_review_at) <= new Date());
+      const examDate = m.exam_date ? new Date(m.exam_date) : null;
+      const examDays = examDate ? Math.ceil((examDate - new Date()) / 86400000) : null;
       body = `
-        <div class="row"><span>موادي</span><span class="muted">${activeEnrollments.length}</span></div>
-        <div class="row"><span>دروس مكتملة</span><span class="muted">${doneLessons}</span></div>
-        <div class="row"><span>مراجعات مستحقة</span><span class="muted">${due}</span></div>
-        <div class="row"><span>إشعارات جديدة</span><span class="muted">${unread}</span></div>
+        <div class="card">
+          <div class="title">أكمل من حيث توقفت</div>
+          ${lastCourse ? `<div class="muted">${esc(lastCourse.title_ar)}${lastLesson ? ` · ${esc(lastLesson.title_ar)}` : ""}</div>
+          <button data-action="openLesson" data-slug="${esc(lastCourse.slug || "")}" data-lesson="${esc(lastLesson?.slug || "")}">متابعة</button>`
+          : `<div class="muted">لا مقررات بعد.</div>`}
+        </div>
+        <div class="card">
+          <div class="title">اليوم</div>
+          <div class="muted">مراجعات مستحقة: ${due.length}</div>
+          <button data-action="nav" data-screen="schedule" class="secondary">الجدول</button>
+        </div>
+        <div class="card">
+          <div class="title">أقرب اختبار</div>
+          <div class="muted">${examDate ? `${esc(fmtDate(m.exam_date))}${examDays !== null && examDays >= 0 ? ` · بعد ${examDays} يوم` : ""}` : "غير محدد"}</div>
+          <button data-action="nav" data-screen="exams" class="secondary">الاختبارات</button>
+        </div>
         <button data-action="editor">فتح المحرر</button>`;
     } else if (screen === "courses") {
       body = (d.enrollments || []).map((e) => {
@@ -294,7 +312,7 @@ function dashboardHtml(state) {
           <div class="muted">${done} من ${total} درسًا (${pct}٪)</div>
           <button data-action="openCourse" data-slug="${esc(course?.slug || "")}" class="secondary">فتح المادة</button>
         </div>`;
-      }).join("") || empty("لا مواد بعد.");
+      }).join("") + '<button data-action="nav" data-screen="lessons" class="secondary">الدروس والملفات</button>' || empty("لا مقررات بعد.");
     } else if (screen === "lessons") {
       const lessonRows = (d.lessons || []).slice(0, 30).map((l) => {
         const course = coursesById.get(l.course_id);
