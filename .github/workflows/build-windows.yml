@@ -129,4 +129,4 @@ jobs:
             gh release upload $tag Ruya-Academy-Setup-x64.exe update-manifest.json --clobber
             if ($LASTEXITCODE -ne 0) { throw "gh release publish failed $LASTEXITCODE" }
           }
-          gh release view $tag --json url,assets --jq ".url, (.assets[] | .name + \" \" + (.size|tostring) + \" \" + .url)"
+          gh release view $tag
