@@ -57,6 +57,9 @@ jobs:
           if (-not (Test-Path $installDir)) { throw "Install directory not created: $installDir" }
           Get-ChildItem $installDir | Select-Object Name,Length | Format-Table -AutoSize | Out-String | Write-Host
           "INSTALL_DIR=$installDir" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          $acl = (icacls $installDir | Out-String)
+          Write-Host $acl
+          if ($acl -notmatch 'S-1-15-2-1|ALL APPLICATION PACKAGES') { throw "ALL APPLICATION PACKAGES ACE missing on install dir" }
 
       - name: Verify installed app (product name, --version, --list-extensions)
         shell: pwsh
