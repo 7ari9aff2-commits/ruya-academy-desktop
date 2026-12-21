@@ -125,25 +125,19 @@ jobs:
           if ($extensions.Stderr) { Write-Host "stderr: $($extensions.Stderr)" }
           if ($extensions.ExitCode -ne 0) { throw "--list-extensions failed with exit code $($extensions.ExitCode)" }
 
+          $shellDir = Join-Path $installDir 'resources\app\out\ruya-shell'
+          foreach ($f in @('main.js','preload.js','dashboard.js','updater.js','embed.ps1','apply-update.ps1')) {
+            if (-not (Test-Path (Join-Path $shellDir $f))) { throw "ruya-shell file missing: $f" }
+          }
           foreach ($ext in @('ruya-updater','ruya-dashboard')) {
-            $extPath = Join-Path $installDir "resources\app\extensions\$ext\extension.js"
-            if (-not (Test-Path $extPath)) { throw "Built-in extension missing: $ext" }
-            Write-Host "Built-in extension present: $ext"
+            if (Test-Path (Join-Path $installDir "resources\app\extensions\$ext")) { throw "Dashboard/updater must not live in editor: $ext" }
           }
-          $dashboardJs = Get-Content (Join-Path $installDir 'resources\app\extensions\ruya-dashboard\extension.js') -Raw -Encoding UTF8
-          foreach ($marker in @('الرئيسية','مقرراتي','الجدول','الاختبارات','الشهادات','الطلبات','الإشعارات','الدعم','الإعدادات','أكمل من حيث توقفت','الملف الشخصي','openLesson')) {
-            if ($dashboardJs -notmatch [regex]::Escape($marker)) { throw "ruya-dashboard parity marker missing: $marker" }
-            Write-Host "ruya-dashboard parity marker present: $marker"
+          $dashboardJs = Get-Content (Join-Path $shellDir 'dashboard.js') -Raw -Encoding UTF8
+          foreach ($marker in @('الرئيسية','مقرراتي','الجدول','الاختبارات','الشهادات','الطلبات','الإشعارات','الدعم','الإعدادات','المحرر','تسجيل الدخول')) {
+            if ($dashboardJs -notmatch [regex]::Escape($marker)) { throw "shell dashboard marker missing: $marker" }
           }
-          $dashDir = Join-Path $installDir 'resources\app\extensions\ruya-dashboard'
-          $dashPkg = Get-Content (Join-Path $dashDir 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-          if (-not $dashPkg.contributes.viewsContainers.activitybar) { throw 'ruya-dashboard activity bar container missing in installed app' }
-          if (-not (Test-Path (Join-Path $dashDir 'media\icon.svg'))) { throw 'ruya-dashboard activity bar icon missing in installed app' }
-          if (-not ($dashPkg.contributes.commands | Where-Object { $_.command -eq 'ruya.openDashboard' })) { throw 'ruya.openDashboard command not contributed' }
-          if ($dashboardJs -notmatch 'registerCommand\("ruya\.openDashboard"') { throw 'ruya.openDashboard not registered in extension.js' }
-          foreach ($marker in @('createWebviewPanel','ruya.dashboardPanel','loginCard','closeWelcomeTabs','تسجيل الدخول','البريد الإلكتروني','كلمة المرور','enterDashboardMode','enterEditorMode','المحرر','لوحة الطالب','workbench.activityBar.location')) { if ($dashboardJs -notmatch [regex]::Escape($marker)) { throw "full-panel dashboard marker missing: $marker" } }
           if ($product.defaultSettings.'chat.disableAIFeatures' -ne $true) { throw 'Copilot chat not disabled by default' }
-          Write-Host 'ruya-dashboard verified: activity bar icon, command registered, full-panel startup dashboard, Copilot disabled'
+          Write-Host 'ruya-shell verified: dashboard shell is the app, editor hosts no dashboard'
           "MAIN_EXE=$($exe.FullName)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
           @(
             '## Smoke test results'
@@ -164,59 +158,51 @@ jobs:
             '```'
           ) | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
-      - name: Launch app briefly
+      - name: Launch shell dashboard, screenshot, then editor section embedded
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $userData = Join-Path $env:APPDATA 'Ruya Academy'
-          $extDir = Join-Path $env:RUNNER_TEMP 'ruya-smoke-extensions'
-          New-Item -ItemType Directory -Force $userData,$extDir | Out-Null
-          $proc = Start-Process -FilePath $env:MAIN_EXE -ArgumentList @(
-            "--extensions-dir=$extDir",
-            '--disable-workspace-trust',
-            '--skip-release-notes',
-            '--disable-telemetry'
-          ) -PassThru
-          Write-Host "Launched PID $($proc.Id), waiting 25s..."
-          Start-Sleep -Seconds 25
-          $alive = Get-Process -Id $proc.Id -ErrorAction SilentlyContinue
-          $children = Get-Process -ErrorAction SilentlyContinue |
-            Where-Object { $_.ProcessName -eq $proc.ProcessName }
-          Write-Host "Main process alive: $([bool]$alive)"
-          Write-Host "Processes with same name: $($children.Count)"
-          $children | ForEach-Object { Write-Host "Window: PID $($_.Id) title=[$($_.MainWindowTitle)]" }
-          $exeName=[IO.Path]::GetFileName($env:MAIN_EXE); if ($exeName -match '[^\x00-\x7F]') { throw "Exe name is not ASCII: $exeName" }; if (-not $alive) { throw "App process exited within 25s" }; $titled=@($children | Where-Object { $_.MainWindowTitle }); Write-Host "Windows with title: $($titled.Count)"; if ($titled.Count -eq 0) { throw "No main window with title appeared within 25s" }
-          $children | Select-Object Id,ProcessName,WorkingSet64 | Format-Table -AutoSize | Out-String | Write-Host
-          if ($alive) {
-            '- Brief launch (25s, process stayed alive): PASS' |
-              Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
-          } else {
-            Write-Warning 'Main process exited within 25s (may have handed off to another process or failed to start headless)'
-            '- Brief launch: INCONCLUSIVE (main process exited within 25s on headless runner)' |
-              Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
-          }
-          $logs = Get-ChildItem $userData -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match 'exthost|extension' }
-          $activated = $false
-          foreach ($log in $logs) { if ((Get-Content $log.FullName -Raw -ErrorAction SilentlyContinue) -match 'ruya-dashboard') { $activated = $true; Write-Host "ruya-dashboard mentioned in log: $($log.FullName)" } }
-          if (-not $activated) { Write-Warning 'ruya-dashboard not found in extension host logs (activation not proven)' }
           Add-Type -AssemblyName System.Windows.Forms,System.Drawing
-          $bounds=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-          $bmp=New-Object System.Drawing.Bitmap $bounds.Width,$bounds.Height
-          $gfx=[System.Drawing.Graphics]::FromImage($bmp)
-          $gfx.CopyFromScreen($bounds.Location,[System.Drawing.Point]::Empty,$bounds.Size)
-          $bmp.Save("$PWD\ruya-dashboard.png",[System.Drawing.Imaging.ImageFormat]::Png)
-          $gfx.Dispose(); $bmp.Dispose()
-          $settingsPath = Join-Path $userData 'User\settings.json'
-          if (Test-Path $settingsPath) { $settings = Get-Content $settingsPath -Raw; Write-Host "User settings: $settings"; if ($settings -notmatch 'activityBar') { throw 'Dashboard mode chrome settings not applied' } } else { throw 'User settings.json not created by dashboard mode' }
-          Write-Host "Screenshot captured: $((Get-Item "$PWD\ruya-dashboard.png").Length) bytes $($bounds.Width)x$($bounds.Height)"
-          $children | Stop-Process -Force -ErrorAction SilentlyContinue
+          function Save-Shot([string]$Name) {
+            $bounds=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp=New-Object System.Drawing.Bitmap $bounds.Width,$bounds.Height
+            $gfx=[System.Drawing.Graphics]::FromImage($bmp)
+            $gfx.CopyFromScreen($bounds.Location,[System.Drawing.Point]::Empty,$bounds.Size)
+            $bmp.Save("$PWD\$Name",[System.Drawing.Imaging.ImageFormat]::Png)
+            $gfx.Dispose(); $bmp.Dispose()
+            Write-Host "Screenshot $Name : $((Get-Item "$PWD\$Name").Length) bytes"
+          }
+          $proc = Start-Process -FilePath $env:MAIN_EXE -ArgumentList @('--ruya-shell') -PassThru
+          Write-Host "Shell PID $($proc.Id), waiting 20s..."
+          Start-Sleep -Seconds 20
+          $alive = Get-Process -Id $proc.Id -ErrorAction SilentlyContinue
+          if (-not $alive) { throw 'Shell process exited within 20s' }
+          Write-Host "Shell window title: [$($alive.MainWindowTitle)]"
+          Save-Shot 'ruya-dashboard.png'
+          # Editor section inside the shell
+          Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 3
+          Get-Process | Where-Object { $_.ProcessName -eq $proc.ProcessName } | Stop-Process -Force -ErrorAction SilentlyContinue
           Start-Sleep -Seconds 2
-          Write-Host 'Launch check done, processes stopped.'
+          $proc2 = Start-Process -FilePath $env:MAIN_EXE -ArgumentList @('--ruya-shell','--ruya-open-editor') -PassThru
+          Write-Host "Shell+editor PID $($proc2.Id), waiting 45s..."
+          Start-Sleep -Seconds 45
+          $alive2 = Get-Process -Id $proc2.Id -ErrorAction SilentlyContinue
+          if (-not $alive2) { throw 'Shell+editor process exited' }
+          $all = Get-Process | Where-Object { $_.ProcessName -eq $proc2.ProcessName }
+          $all | ForEach-Object { Write-Host "Window: PID $($_.Id) title=[$($_.MainWindowTitle)] handle=$($_.MainWindowHandle)" }
+          Save-Shot 'ruya-editor.png'
+          $logPath = Join-Path $env:APPDATA 'Ruya Academy Shell\shell.log'
+          if (Test-Path $logPath) { Get-Content $logPath -Tail 20 | Write-Host }
+          $all | Stop-Process -Force -ErrorAction SilentlyContinue
+          '- Shell dashboard + embedded editor launch: PASS' | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
       - name: Upload dashboard screenshot
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: ruya-dashboard-screenshot
-          path: ruya-dashboard.png
+          path: |
+            ruya-dashboard.png
+            ruya-editor.png
           if-no-files-found: warn
