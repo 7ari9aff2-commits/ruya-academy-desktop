@@ -1,8 +1,16 @@
 // Ruya Academy dashboard (built-in extension).
 //
 // The desktop app is layered: this dashboard is the student's home
-// (courses, progress, lessons, orders, support, settings — same platform
+// (courses, progress, lessons, exams, certificates, schedule, course
+// files, orders, notifications, support, profile/settings — same platform
 // APIs as the web), and the editor is a separate section opened on demand.
+// Lesson player: the web sends frame-ancestors 'none', so lessons open as
+// a deep link to /learn/<slug>?lesson=<lesson> in the system browser
+// instead of a broken iframe webview. Course files are the student's real
+// code-lab files (/api/code-lab); opening one puts it in the editor
+// section as a document. Certificates/schedule are derived exactly like
+// the web dashboard (completed published lessons; mastery review dates) —
+// no certificate is shown as issued while issuance is not connected.
 // Sign-in: email/password directly against Supabase Auth, or Google via
 // the system browser with a ruya://auth deep-link session handoff
 // (honestly disabled until Google OAuth is configured on the platform).
@@ -15,6 +23,7 @@ let contextRef = null;
 let viewRef = null;
 let configCache = null;
 let pendingState = null;
+let codeLabFilesById = new Map();
 
 function platformUrl() {
   return vscode.workspace
@@ -111,6 +120,20 @@ async function api(path, options = {}) {
   });
 }
 
+// Onboarding state lives in Supabase user_metadata (same source the web
+// reads in components/auth/profile.ts), not in /api/dashboard.
+async function userMetadata() {
+  const token = await accessToken();
+  if (!token) return null;
+  const config = await platformConfig();
+  const { status, json } = await httpsJson("GET", `${config.supabaseUrl}/auth/v1/user`, null, {
+    apikey: config.supabaseAnonKey,
+    Authorization: `Bearer ${token}`,
+  });
+  if (status !== 200) return null;
+  return json?.user_metadata || {};
+}
+
 async function signInEmail() {
   const email = await vscode.window.showInputBox({
     prompt: "البريد الإلكتروني",
@@ -188,8 +211,21 @@ function esc(value) {
     .replace(/"/g, "&quot;");
 }
 
+function fmtDate(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return date.toLocaleDateString("ar", { year: "numeric", month: "short", day: "numeric" });
+}
+
+const STATUS_AR = {
+  active: "نشط", expired: "منتهٍ", pending: "قيد الانتظار", paid: "مدفوع",
+  open: "مفتوحة", closed: "مغلقة", cancelled: "ملغي", refunded: "مسترجع",
+};
+const statusAr = (value) => STATUS_AR[value] || value || "";
+
 function dashboardHtml(state) {
-  const { signedIn, googleEnabled, data, error } = state;
+  const { signedIn, googleEnabled, data, error, exams, examsError, files, filesError, meta } = state;
   let body = "";
   if (!signedIn) {
     body = `
@@ -207,45 +243,149 @@ function dashboardHtml(state) {
     body = `<p class="muted">جارٍ تحميل لوحتك…</p>`;
   } else {
     const d = data.data || data;
+    const m = meta || {};
     const coursesById = new Map((d.courses || []).map((c) => [c.id, c]));
     const progressByCourse = new Map();
     for (const p of d.progress || []) {
-      const entry = progressByCourse.get(p.course_id) || { done: 0, total: 0 };
-      entry.total += 1;
+      const entry = progressByCourse.get(p.course_id) || { done: 0 };
       if (p.completed_at) entry.done += 1;
       progressByCourse.set(p.course_id, entry);
     }
+    const courseProgress = (courseId) => {
+      const total = (d.lessonCounts || {})[courseId] || 0;
+      const done = (progressByCourse.get(courseId) || {}).done || 0;
+      return { total, done, pct: total ? Math.min(100, Math.round((done / total) * 100)) : 0 };
+    };
+    const activeEnrollments = (d.enrollments || []).filter((e) =>
+      e.status === "active" && (!e.expires_at || new Date(e.expires_at) > new Date()));
+
+    // --- profile / onboarding (same rules as web profile.ts) ---
+    const onboarded = Boolean(m.onboarding_completed_at || m.onboarding_skipped_at) ||
+      Boolean(d.profile?.university_id && d.profile?.level) ||
+      Boolean(m.university && (m.level || m.level_label));
+    const onboardingLabel = m.onboarding_completed_at
+      ? "اكتمل إعداد الحساب"
+      : m.onboarding_skipped_at
+        ? "تم تخطي إعداد الحساب — يمكنك إكماله في أي وقت"
+        : onboarded
+          ? "إعداد الحساب مكتمل (الجامعة والمستوى مسجلان)"
+          : "إعداد الحساب غير مكتمل بعد";
+    const universityName = d.university?.name_ar || m.university || "";
+    const levelLabel = d.profile?.level ? `المستوى ${d.profile.level}` : (m.level_label || "");
+    const profileCard = `
+      <div class="card">
+        <div class="title">${esc(d.profile?.full_name || m.full_name || d.user?.email || "طالب رؤيا أكاديمي")}</div>
+        <div class="muted" dir="ltr">${esc(d.user?.email || "")}</div>
+        <div class="muted">${esc([universityName, levelLabel].filter(Boolean).join(" · ") || "الجامعة والمستوى غير مسجلين بعد")}</div>
+        <div class="muted">حالة الإعداد: ${esc(onboardingLabel)}</div>
+        ${Array.isArray(m.subjects) && m.subjects.length ? `<div class="muted">موادك المختارة: ${esc(m.subjects.join("، "))}</div>` : ""}
+        <button data-action="onboarding" class="secondary">${onboarded ? "تعديل الجامعة والمواد والهدف" : "إكمال إعداد الحساب"}</button>
+      </div>`;
+
     const courseRows = (d.enrollments || []).map((e) => {
       const course = coursesById.get(e.course_id);
-      const total = (d.lessonCounts || {})[e.course_id] || 0;
-      const done = (progressByCourse.get(e.course_id) || {}).done || 0;
-      const pct = total ? Math.round((done / total) * 100) : 0;
+      const { total, done, pct } = courseProgress(e.course_id);
       return `<div class="card">
         <div class="title">${esc(course?.title_ar || "مادة")}</div>
-        <div class="muted">${esc(course?.code || "")} · ${esc(e.status || "")}</div>
+        <div class="muted">${esc(course?.code || "")} · ${esc(statusAr(e.status))}${e.expires_at ? ` · ينتهي ${esc(fmtDate(e.expires_at))}` : ""}</div>
         <div class="bar"><span style="width:${pct}%"></span></div>
         <div class="muted">${done} من ${total} درسًا (${pct}٪)</div>
-        <button data-action="openCourse" data-slug="${esc(course?.slug || "")}" class="secondary">فتح المادة</button>
+        <button data-action="openCourse" data-slug="${esc(course?.slug || "")}" class="secondary">فتح المادة ومشغل الدروس</button>
       </div>`;
     }).join("");
-    const lessonRows = (d.lessons || []).slice(0, 8).map((l) =>
-      `<div class="row"><span>${esc(l.title_ar)}</span></div>`).join("");
+
+    // --- lessons: deep link into the web lesson player ---
+    const lessonRows = (d.lessons || []).slice(0, 12).map((l) => {
+      const course = coursesById.get(l.course_id);
+      const done = (d.progress || []).some((p) => p.lesson_id === l.id && p.completed_at);
+      return `<div class="row"><span>${esc(l.title_ar)}${course ? ` <span class="muted">· ${esc(course.code || course.title_ar)}</span>` : ""}${done ? ' <span class="muted">· مكتمل</span>' : ""}</span>
+        <button data-action="openLesson" data-slug="${esc(course?.slug || "")}" data-lesson="${esc(l.slug || "")}" class="mini">تشغيل الدرس</button></div>`;
+    }).join("");
+
+    // --- exams (/api/exams: published past exams + best score) ---
+    let examSection;
+    if (examsError) {
+      examSection = '<p class="muted">تعذر جلب الامتحانات الآن. حدّث اللوحة للمحاولة مرة أخرى.</p>';
+    } else if (exams?.length) {
+      examSection = exams.slice(0, 12).map((e) => `<div class="card">
+          <div class="title">${esc(e.titleAr || "امتحان سابق")}</div>
+          <div class="muted">${esc([e.examYear, e.examType].filter(Boolean).join(" · "))}${e.questionsCount ? ` · ${esc(e.questionsCount)} سؤالًا` : ""}${e.durationMinutes ? ` · ${esc(e.durationMinutes)} دقيقة` : ""}</div>
+          <div class="muted">${e.bestScorePercent === null || e.bestScorePercent === undefined ? "لم تحاول هذا الامتحان بعد" : `أفضل نتيجة لك: ${esc(Math.round(Number(e.bestScorePercent)))}٪`}</div>
+        </div>`).join("") +
+        '<button data-action="openExams" class="secondary">بدء محاكاة اختبار على المنصة</button>';
+    } else {
+      examSection = `<p class="muted">${esc(state.examsEmpty || "لا توجد امتحانات سابقة منشورة بعد.")}</p>
+        <button data-action="openExams" class="secondary">فتح محاكاة الاختبارات</button>`;
+    }
+    const attemptRows = (d.attempts || []).slice(0, 8).map((a) => {
+      const quiz = (d.quizzes || []).find((q) => q.id === a.quiz_id);
+      return `<div class="row"><span>${esc(quiz?.title_ar || "محاولة اختبار")}</span><span class="muted">${a.submitted_at ? `${esc(Math.round(Number(a.score ?? 0)))}٪ · ${a.passed ? "ناجح" : "لم يجتز"}` : "قيد الحل"}</span></div>`;
+    }).join("");
+
+    // --- certificates: eligibility only, issuance not connected (as web) ---
+    const completedCourses = activeEnrollments.filter((e) => {
+      const p = courseProgress(e.course_id);
+      return p.total > 0 && p.done >= p.total;
+    });
+    const certSection = completedCourses.length
+      ? completedCourses.map((e) => {
+          const course = coursesById.get(e.course_id);
+          return course ? `<div class="card"><div class="title">${esc(course.title_ar)}</div>
+            <div class="muted">أكملت كل الدروس المنشورة في هذه المادة · مؤهل للإصدار</div></div>` : "";
+        }).join("") +
+        '<p class="muted">نظام إصدار الشهادات وتنزيلها غير متصل بعد؛ لن نعرض شهادة غير صادرة فعليًا.</p>'
+      : '<p class="muted">لا شهادات بعد. عند إكمال كل دروس مادة منشورة ستظهر هنا حالة أهليتك للشهادة.</p>';
+
+    // --- schedule: mastery review dates + goal/exam date from metadata ---
+    const reviewDue = (d.mastery || [])
+      .filter((x) => x.next_review_at)
+      .sort((a, b) => String(a.next_review_at).localeCompare(String(b.next_review_at)));
+    const weak = [...(d.mastery || [])]
+      .sort((a, b) => (a.mastery_score ?? 0) - (b.mastery_score ?? 0)).slice(0, 5);
+    const scheduleSection = `
+      ${reviewDue.length
+        ? reviewDue.slice(0, 8).map((x) => `<div class="row"><span>مراجعة ${esc(x.topic)}</span><span class="muted">${esc(fmtDate(x.next_review_at))}${new Date(x.next_review_at) <= new Date() ? " · مستحقة الآن" : ""}</span></div>`).join("")
+        : '<p class="muted">لا مواعيد مراجعة مجدولة بعد؛ تُجدول بعد قياس إتقانك بالأسئلة.</p>'}
+      <div class="row"><span>هدفك</span><span class="muted">${esc(m.goal ? statusAr(m.goal) : "لم يُحدد بعد")}</span></div>
+      <div class="row"><span>موعد اختبارك</span><span class="muted">${m.exam_date ? esc(fmtDate(m.exam_date)) : "لم يُدخل بعد"}</span></div>
+      <div class="row"><span>أضعف موضوعاتك الآن</span><span class="muted">${weak.length ? esc(weak.map((x) => x.topic).join("، ")) : "لا قياس بعد"}</span></div>
+      <button data-action="onboarding" class="secondary">تحديث الهدف والموعد</button>`;
+
+    // --- course files: real code-lab files, opened in the editor section ---
+    let fileSection;
+    if (filesError) {
+      fileSection = '<p class="muted">تعذر جلب ملفاتك من مختبر الشيفرة الآن (قد لا تكون جداوله مطبقة بعد). حدّث اللوحة لاحقًا.</p>';
+    } else if (files?.length) {
+      fileSection = files.slice(0, 20).map((f) => `<div class="row">
+          <span dir="ltr">${esc(f.name)}</span>
+          <span class="muted">${esc(f.language || "")}${f.lesson_slug ? ` · درس ${esc(f.lesson_slug)}` : ""}</span>
+          <button data-action="openFile" data-id="${esc(f.id)}" class="mini">فتح في المحرر</button></div>`).join("");
+    } else {
+      fileSection = '<p class="muted">لا ملفات بعد في مختبر الشيفرة. ملفاتك المحفوظة من الدروس ستظهر هنا وتفتح في قسم المحرر.</p>';
+    }
+
     const orderRows = (d.orders || []).slice(0, 8).map((o) =>
-      `<div class="row"><span>${esc(coursesById.get(o.course_id)?.title_ar || "طلب")}</span><span class="muted">${esc(o.total_sar)} ر.س · ${esc(o.status)}</span></div>`).join("");
+      `<div class="row"><span>${esc(coursesById.get(o.course_id)?.title_ar || "طلب")}</span><span class="muted">${esc(o.total_sar)} ر.س · ${esc(statusAr(o.status))}</span></div>`).join("");
     const ticketRows = (d.tickets || []).slice(0, 8).map((t) =>
-      `<div class="row"><span>${esc(t.subject)}</span><span class="muted">${esc(t.status)}</span></div>`).join("");
+      `<div class="row"><span>${esc(t.subject)}</span><span class="muted">${esc(statusAr(t.status))}</span></div>`).join("");
     const notifRows = (d.notifications || []).slice(0, 5).map((n) =>
-      `<div class="row"><span>${esc(n.title_ar)}</span></div>`).join("");
+      `<div class="row"><span>${esc(n.title_ar)}</span>${n.read_at ? "" : '<span class="muted">جديد</span>'}</div>`).join("");
     body = `
-      <div class="card">
-        <div class="title">${esc(d.profile?.full_name || d.user?.email || "طالب رؤيا أكاديمي")}</div>
-        <div class="muted">${esc(d.university?.name_ar || "")}${d.profile?.level ? ` · المستوى ${esc(d.profile.level)}` : ""}</div>
-      </div>
+      ${profileCard}
       <button data-action="editor">فتح المحرر</button>
       <h2>موادي</h2>
       ${courseRows || '<p class="muted">لا توجد مواد مسجلة بعد.</p>'}
-      <h2>دروس تابعتها</h2>
-      ${lessonRows || '<p class="muted">لم تبدأ أي درس بعد.</p>'}
+      <h2>دروس تابعتها — مشغل الدروس</h2>
+      ${lessonRows || '<p class="muted">لم تبدأ أي درس بعد. افتح مادة من الأعلى لبدء أول درس.</p>'}
+      <h2>الامتحانات السابقة ومحاكاة الاختبارات</h2>
+      ${examSection}
+      ${attemptRows ? `<h2>محاولاتي</h2>${attemptRows}` : ""}
+      <h2>الجدول والخطة</h2>
+      ${scheduleSection}
+      <h2>الشهادات</h2>
+      ${certSection}
+      <h2>ملفاتي — تفتح في قسم المحرر</h2>
+      ${fileSection}
       <h2>طلباتي</h2>
       ${orderRows || '<p class="muted">لا توجد طلبات.</p>'}
       <h2>الإشعارات</h2>
@@ -269,12 +409,13 @@ function dashboardHtml(state) {
   .error{color:var(--vscode-errorForeground);line-height:1.7}
   button{display:block;width:100%;margin:8px 0;padding:9px 12px;border:0;border-radius:999px;background:#0b3d2e;color:#fff;font-weight:700;cursor:pointer}
   button.secondary{background:var(--vscode-button-secondaryBackground);color:var(--vscode-button-secondaryForeground)}
+  button.mini{display:inline-block;width:auto;margin:0;padding:4px 10px;font-size:11px;flex:none}
   button:disabled{opacity:.5;cursor:default}
   .card{border:1px solid var(--vscode-panel-border);border-radius:14px;padding:12px;margin:8px 0}
   .title{font-weight:800;margin-bottom:4px}
   .bar{height:6px;border-radius:999px;background:var(--vscode-panel-border);margin:8px 0;overflow:hidden}
   .bar span{display:block;height:100%;background:#22c55e}
-  .row{display:flex;justify-content:space-between;gap:8px;padding:7px 0;border-bottom:1px solid var(--vscode-panel-border);font-size:12px}
+  .row{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--vscode-panel-border);font-size:12px}
 </style></head>
 <body>
 <h1>رؤيا أكاديمي</h1>
@@ -285,7 +426,12 @@ ${body}
   document.addEventListener('click', (event) => {
     const button = event.target.closest('button[data-action]');
     if (!button || button.disabled) return;
-    vscode.postMessage({ action: button.dataset.action, slug: button.dataset.slug || null });
+    vscode.postMessage({
+      action: button.dataset.action,
+      slug: button.dataset.slug || null,
+      lesson: button.dataset.lesson || null,
+      id: button.dataset.id || null,
+    });
   });
 </script>
 </body></html>`;
@@ -302,13 +448,32 @@ async function refreshDashboard() {
   if (!token) return render({ signedIn: false, googleEnabled });
   await render({ signedIn: true, googleEnabled, data: null });
   try {
-    const { status, json } = await api("/api/dashboard");
-    if (status === 401) {
+    const [dashboard, examsRes, filesRes, meta] = await Promise.all([
+      api("/api/dashboard"),
+      api("/api/exams").catch(() => ({ status: 0, json: null })),
+      api("/api/code-lab").catch(() => ({ status: 0, json: null })),
+      userMetadata().catch(() => null),
+    ]);
+    if (dashboard.status === 401) {
       await clearSession();
       return render({ signedIn: false, googleEnabled });
     }
-    if (status !== 200) throw new Error(`تعذر تحميل اللوحة (${status}).`);
-    await render({ signedIn: true, googleEnabled, data: json });
+    if (dashboard.status !== 200) throw new Error(`تعذر تحميل اللوحة (${dashboard.status}).`);
+    const examsJson = examsRes.json?.data || examsRes.json;
+    const filesJson = filesRes.json?.data || filesRes.json;
+    const files = filesRes.status === 200 && Array.isArray(filesJson?.files) ? filesJson.files : null;
+    codeLabFilesById = new Map((files || []).map((f) => [String(f.id), f]));
+    await render({
+      signedIn: true,
+      googleEnabled,
+      data: dashboard.json,
+      exams: examsRes.status === 200 && Array.isArray(examsJson?.exams) ? examsJson.exams : null,
+      examsError: examsRes.status !== 200,
+      examsEmpty: examsJson?.emptyStateAr || null,
+      files,
+      filesError: filesRes.status !== 200,
+      meta,
+    });
   } catch (err) {
     await render({ signedIn: true, googleEnabled, error: err.message });
   }
@@ -331,6 +496,34 @@ async function newTicket() {
   }
 }
 
+const EDITOR_LANGUAGES = {
+  cpp: "cpp", c: "c", java: "java", python: "python", sql: "sql",
+  html: "html", css: "css", javascript: "javascript",
+  typescript: "typescript", json: "json", markdown: "markdown",
+  pseudocode: "plaintext",
+};
+
+async function openCourseFile(id) {
+  const file = codeLabFilesById.get(String(id));
+  if (!file) {
+    vscode.window.showErrorMessage("تعذر العثور على الملف. حدّث اللوحة ثم حاول مرة أخرى.");
+    return;
+  }
+  const document = await vscode.workspace.openTextDocument({
+    content: typeof file.content === "string" ? file.content : "",
+    language: EDITOR_LANGUAGES[file.language] || "plaintext",
+  });
+  await vscode.commands.executeCommand("workbench.view.explorer");
+  await vscode.window.showTextDocument(document, { preview: false });
+  vscode.window.showInformationMessage(
+    `فُتح «${file.name}» في قسم المحرر. هذه نسخة للعمل عليها هنا؛ الحفظ على المنصة يتم من مختبر الشيفرة على الموقع.`,
+  );
+}
+
+function openExternal(path) {
+  return vscode.env.openExternal(vscode.Uri.parse(`${platformUrl()}${path}`));
+}
+
 async function onMessage(message) {
   switch (message.action) {
     case "google": return signInBrowser();
@@ -341,15 +534,19 @@ async function onMessage(message) {
     case "refresh": return refreshDashboard();
     case "editor": return vscode.commands.executeCommand("ruya.openEditor");
     case "newTicket": return newTicket();
-    case "settings":
-      return vscode.env.openExternal(vscode.Uri.parse(`${platformUrl()}/dashboard`));
+    case "settings": return openExternal("/dashboard");
+    case "onboarding": return openExternal("/onboarding?edit=1&next=%2Fdashboard");
+    case "openExams": return openExternal("/exams");
     case "openCourse":
+      if (message.slug) return openExternal(`/learn/${encodeURIComponent(message.slug)}`);
+      return undefined;
+    case "openLesson":
       if (message.slug) {
-        return vscode.env.openExternal(
-          vscode.Uri.parse(`${platformUrl()}/courses/${encodeURIComponent(message.slug)}`),
-        );
+        const lesson = message.lesson ? `?lesson=${encodeURIComponent(message.lesson)}` : "";
+        return openExternal(`/learn/${encodeURIComponent(message.slug)}${lesson}`);
       }
       return undefined;
+    case "openFile": return openCourseFile(message.id);
     default: return undefined;
   }
 }
@@ -374,6 +571,7 @@ function activate(context) {
       await vscode.commands.executeCommand("workbench.view.explorer");
       await vscode.commands.executeCommand("workbench.action.focusActiveEditorGroup");
     }),
+    vscode.commands.registerCommand("ruya.openExams", () => openExternal("/exams")),
     vscode.commands.registerCommand("ruya.signIn", signInEmail),
     vscode.commands.registerCommand("ruya.signInGoogle", signInBrowser),
     vscode.commands.registerCommand("ruya.signOut", async () => {
@@ -386,4 +584,4 @@ function activate(context) {
 
 function deactivate() {}
 
-module.exports = { activate, deactivate };
+module.exports = { activate, deactivate, _test: { dashboardHtml } };

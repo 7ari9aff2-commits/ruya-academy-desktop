@@ -83,6 +83,10 @@ jobs:
           Write-Host "product.json commit: $($product.commit)"
           if ($product.nameShort -ne 'Ruya Academy') { throw "nameShort mismatch: $($product.nameShort)" }
           if ($product.nameLong -ne 'رؤيا أكاديمي') { throw "nameLong mismatch: $($product.nameLong)" }
+          Write-Host "product.json extensionsGallery.serviceUrl: $($product.extensionsGallery.serviceUrl)"
+          Write-Host "product.json extensionsGallery.itemUrl: $($product.extensionsGallery.itemUrl)"
+          if ($product.extensionsGallery.serviceUrl -ne 'https://open-vsx.org/vscode/gallery') { throw "extensionsGallery.serviceUrl is not Open VSX: $($product.extensionsGallery.serviceUrl)" }
+          if ($product.extensionsGallery.itemUrl -ne 'https://open-vsx.org/vscode/item') { throw "extensionsGallery.itemUrl is not Open VSX: $($product.extensionsGallery.itemUrl)" }
 
           function Invoke-Capture([string]$FilePath, [string[]]$Arguments, [int]$TimeoutSec = 90) {
             $outFile = [IO.Path]::GetTempFileName()
@@ -125,6 +129,11 @@ jobs:
             $extPath = Join-Path $installDir "resources\app\extensions\$ext\extension.js"
             if (-not (Test-Path $extPath)) { throw "Built-in extension missing: $ext" }
             Write-Host "Built-in extension present: $ext"
+          }
+          $dashboardJs = Get-Content (Join-Path $installDir 'resources\app\extensions\ruya-dashboard\extension.js') -Raw -Encoding UTF8
+          foreach ($marker in @('الامتحانات السابقة','الشهادات','الجدول والخطة','openLesson','openFile','حالة الإعداد')) {
+            if ($dashboardJs -notmatch [regex]::Escape($marker)) { throw "ruya-dashboard parity marker missing: $marker" }
+            Write-Host "ruya-dashboard parity marker present: $marker"
           }
           "MAIN_EXE=$($exe.FullName)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
           @(
