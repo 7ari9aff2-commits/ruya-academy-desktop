@@ -2,6 +2,9 @@ name: QA Delta Chain v15 to v16 to v17
 
 on:
   workflow_dispatch:
+  push:
+    branches: [qa/delta-chain-v15-v17]
+    paths: [.github/workflows/delta-chain-qa.yml]
 
 permissions:
   contents: read
