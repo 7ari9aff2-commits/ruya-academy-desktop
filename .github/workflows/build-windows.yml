@@ -52,7 +52,7 @@ jobs:
           $shellDest = Join-Path $outDir 'resources\app\out\ruya-shell'
           New-Item -ItemType Directory -Force $shellDest | Out-Null
           Copy-Item "build\ruya-shell\*" $shellDest -Recurse -Force
-          foreach ($f in @('main.js','preload.js','dashboard.js','updater.js','embed.ps1','apply-update.ps1')) {
+          foreach ($f in @('main.cjs','preload.cjs','dashboard.cjs','updater.cjs','embed.ps1','apply-update.ps1')) {
             if (-not (Test-Path (Join-Path $shellDest $f))) { throw "ruya-shell file missing: $f" }
           }
           Write-Host 'ruya-shell injected: dashboard shell + embedded editor section'
