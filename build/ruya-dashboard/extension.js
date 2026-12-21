@@ -25,6 +25,9 @@ let panelRef = null;
 let configCache = null;
 let pendingState = null;
 let codeLabFilesById = new Map();
+let mode = "dashboard"; // "dashboard" (main interface) | "editor" (one section)
+let statusItem = null;
+let suppressPanelDispose = false;
 
 function platformUrl() {
   return vscode.workspace
@@ -250,7 +253,7 @@ function dashboardHtml(state) {
   const profileName = dd.profile?.full_name || meta?.full_name || dd.user?.email || "طالب رؤيا أكاديمي";
   const nav = signedIn && data ? `
     <button data-action="toggleNav" class="secondary mini">${navCollapsed ? "إظهار القائمة" : "طي القائمة"}</button>
-    ${navCollapsed ? "" : `<nav>${SCREENS.map(navBtn).join("")}</nav>`}
+    ${navCollapsed ? "" : `<nav>${SCREENS.map(navBtn).join("")}<button data-action="editor">المحرر</button></nav>`}
     <div class="card profileCard">
       <div class="title">${esc(profileName)}</div>
       <div class="muted" dir="ltr">${esc(dd.user?.email || "")}</div>
@@ -321,7 +324,7 @@ function dashboardHtml(state) {
           <div class="muted">${examDate ? `${esc(fmtDate(m.exam_date))}${examDays !== null && examDays >= 0 ? ` · بعد ${examDays} يوم` : ""}` : "غير محدد"}</div>
           <button data-action="nav" data-screen="exams" class="secondary">الاختبارات</button>
         </div>
-        <button data-action="editor">فتح المحرر</button>`;
+        `;
     } else if (screen === "courses") {
       body = (d.enrollments || []).map((e) => {
         const course = coursesById.get(e.course_id);
@@ -525,6 +528,43 @@ async function render(state) {
   if (panelRef) panelRef.webview.html = dashboardHtml({ ...state, screen: currentScreen });
   if (viewRef) viewRef.webview.html = launcherHtml();
 }
+async function setChrome(dashboardMode) {
+  const cfg = vscode.workspace.getConfiguration();
+  const target = vscode.ConfigurationTarget.Global;
+  const updates = dashboardMode ? [
+    ["workbench.activityBar.location", "hidden"],
+    ["window.menuBarVisibility", "hidden"],
+    ["workbench.statusBar.visible", false],
+    ["workbench.layoutControl.enabled", false],
+    ["window.commandCenter", false],
+  ] : [
+    ["workbench.activityBar.location", undefined],
+    ["window.menuBarVisibility", undefined],
+    ["workbench.statusBar.visible", undefined],
+    ["workbench.layoutControl.enabled", undefined],
+    ["window.commandCenter", undefined],
+  ];
+  for (const [key, value] of updates) {
+    try { await cfg.update(key, value, target); } catch { /* older key */ }
+  }
+  const cmds = dashboardMode
+    ? ["workbench.action.closeSidebar", "workbench.action.closePanel", "workbench.action.closeAuxiliaryBar"]
+    : ["workbench.view.explorer"];
+  for (const c of cmds) { try { await vscode.commands.executeCommand(c); } catch { /* optional */ } }
+}
+async function enterDashboardMode() {
+  mode = "dashboard";
+  if (statusItem) statusItem.hide();
+  openDashboardPanel();
+  await setChrome(true);
+  if (panelRef) panelRef.reveal(vscode.ViewColumn.One);
+}
+async function enterEditorMode() {
+  mode = "editor";
+  await setChrome(false);
+  if (statusItem) statusItem.show();
+  try { await vscode.commands.executeCommand("workbench.action.focusActiveEditorGroup"); } catch { /* no editor yet */ }
+}
 function openDashboardPanel() {
   if (panelRef) { panelRef.reveal(vscode.ViewColumn.One); return panelRef; }
   panelRef = vscode.window.createWebviewPanel(
@@ -532,7 +572,7 @@ function openDashboardPanel() {
     { enableScripts: true, retainContextWhenHidden: true },
   );
   panelRef.webview.onDidReceiveMessage(onMessage);
-  panelRef.onDidDispose(() => { panelRef = null; });
+  panelRef.onDidDispose(() => { panelRef = null; if (!suppressPanelDispose && mode === "dashboard") enterEditorMode(); });
   if (lastState) render(lastState); else refreshDashboard();
   return panelRef;
 }
@@ -618,7 +658,7 @@ async function openCourseFile(id) {
     content: typeof file.content === "string" ? file.content : "",
     language: EDITOR_LANGUAGES[file.language] || "plaintext",
   });
-  await vscode.commands.executeCommand("workbench.view.explorer");
+  await enterEditorMode();
   await vscode.window.showTextDocument(document, { preview: false });
   vscode.window.showInformationMessage(
     `فُتح «${file.name}» في قسم المحرر. هذه نسخة للعمل عليها هنا؛ الحفظ على المنصة يتم من مختبر الشيفرة على الموقع.`,
@@ -652,7 +692,7 @@ async function onMessage(message) {
     case "settingsTab":
       if (message.screen) { settingsTab = message.screen; if (lastState) await render(lastState); }
       return undefined;
-    case "openDashboard": openDashboardPanel(); return refreshDashboard();
+    case "openDashboard": await enterDashboardMode(); return refreshDashboard();
     case "login": return signInEmail(message.email, message.password);
     case "google": return signInBrowser();
     case "email": return signInEmail();
@@ -688,18 +728,15 @@ function activate(context) {
         view.webview.options = { enableScripts: true };
         view.webview.html = launcherHtml();
         view.webview.onDidReceiveMessage(onMessage);
-        openDashboardPanel();
+        enterDashboardMode();
       },
     }),
     vscode.window.registerUriHandler({ handleUri }),
     vscode.commands.registerCommand("ruya.openDashboard", async () => {
-      openDashboardPanel();
+      await enterDashboardMode();
       await refreshDashboard();
     }),
-    vscode.commands.registerCommand("ruya.openEditor", async () => {
-      await vscode.commands.executeCommand("workbench.view.explorer");
-      await vscode.commands.executeCommand("workbench.action.focusActiveEditorGroup");
-    }),
+    vscode.commands.registerCommand("ruya.openEditor", enterEditorMode),
     vscode.commands.registerCommand("ruya.openExams", () => openExternal("/exams")),
     vscode.commands.registerCommand("ruya.signIn", signInEmail),
     vscode.commands.registerCommand("ruya.signInGoogle", signInBrowser),
@@ -709,11 +746,17 @@ function activate(context) {
     }),
     vscode.commands.registerCommand("ruya.refreshDashboard", refreshDashboard),
   );
-  // Startup screen: full-size dashboard in the editor area, every launch.
-  // Welcome page is closed; the editor remains a separate section.
+  statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 10000);
+  statusItem.text = "$(home) لوحة الطالب";
+  statusItem.tooltip = "العودة إلى لوحة رؤيا أكاديمي";
+  statusItem.command = "ruya.openDashboard";
+  context.subscriptions.push(statusItem);
+  // Main interface: Ruya dashboard, VS Code chrome hidden. The editor is
+  // one section entered from the dashboard (المحرر) with full VS Code UI
+  // and a status-bar button back to the dashboard.
   setTimeout(async () => {
     await closeWelcomeTabs();
-    openDashboardPanel();
+    await enterDashboardMode();
     await refreshDashboard();
   }, 800);
 }
