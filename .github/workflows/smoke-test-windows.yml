@@ -168,11 +168,10 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $userData = Join-Path $env:RUNNER_TEMP 'ruya-smoke-user-data'
+          $userData = Join-Path $env:APPDATA 'Ruya Academy'
           $extDir = Join-Path $env:RUNNER_TEMP 'ruya-smoke-extensions'
           New-Item -ItemType Directory -Force $userData,$extDir | Out-Null
           $proc = Start-Process -FilePath $env:MAIN_EXE -ArgumentList @(
-            "--user-data-dir=$userData",
             "--extensions-dir=$extDir",
             '--disable-workspace-trust',
             '--skip-release-notes',
