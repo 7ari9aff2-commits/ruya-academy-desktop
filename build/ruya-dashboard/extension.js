@@ -225,6 +225,10 @@ const STATUS_AR = {
 const statusAr = (value) => STATUS_AR[value] || value || "";
 
 let currentScreen = "home";
+let courseTab = "lessons";
+let settingsTab = "profile";
+let navCollapsed = false;
+let selectedCourseId = null;
 let lastState = null;
 const SCREENS = [
   ["home", "الرئيسية"], ["courses", "مقرراتي"], ["schedule", "الجدول"],
@@ -236,9 +240,22 @@ const SETTINGS_SCREEN = ["settings", "الإعدادات"];
 function dashboardHtml(state) {
   const { signedIn, googleEnabled, data, error, exams, examsError, files, filesError, meta } = state;
   const screen = state.screen || currentScreen;
-  const navBtn = ([id, label]) => `<button data-action="nav" data-screen="${id}" class="${screen === id ? "active" : ""}">${label}</button>`;
-  const nav = signedIn && data ? `<nav>${SCREENS.map(navBtn).join("")}</nav>
-    <nav class="navSettings">${navBtn(SETTINGS_SCREEN)}</nav>` : "";
+  const dd = data?.data || data || {};
+  const badges = {
+    notifications: (dd.notifications || []).filter((n) => !n.read_at).length,
+    support: (dd.tickets || []).filter((t) => t.status === "open" || t.status === "answered").length,
+  };
+  const navBtn = ([id, label]) => `<button data-action="nav" data-screen="${id}" class="${screen === id ? "active" : ""}">${label}${badges[id] ? ` <span class="badge">${badges[id]}</span>` : ""}</button>`;
+  const profileName = dd.profile?.full_name || meta?.full_name || dd.user?.email || "طالب رؤيا أكاديمي";
+  const nav = signedIn && data ? `
+    <button data-action="toggleNav" class="secondary mini">${navCollapsed ? "إظهار القائمة" : "طي القائمة"}</button>
+    ${navCollapsed ? "" : `<nav>${SCREENS.map(navBtn).join("")}</nav>`}
+    <div class="card profileCard">
+      <div class="title">${esc(profileName)}</div>
+      <div class="muted" dir="ltr">${esc(dd.user?.email || "")}</div>
+      <button data-action="nav" data-screen="settings" class="secondary">الإعدادات</button>
+      <button data-action="theme" class="secondary">المظهر</button>
+    </div>` : "";
   let body = "";
   if (!signedIn) {
     body = `
@@ -310,7 +327,7 @@ function dashboardHtml(state) {
           <div class="muted">${esc(course?.code || "")} · ${esc(statusAr(e.status))}${e.expires_at ? ` · ينتهي ${esc(fmtDate(e.expires_at))}` : ""}</div>
           <div class="bar"><span style="width:${pct}%"></span></div>
           <div class="muted">${done} من ${total} درسًا (${pct}٪)</div>
-          <button data-action="openCourse" data-slug="${esc(course?.slug || "")}" class="secondary">فتح المادة</button>
+          <button data-action="courseDetail" data-id="${esc(e.course_id)}" class="secondary">فتح المقرر</button>
         </div>`;
       }).join("") + '<button data-action="nav" data-screen="lessons" class="secondary">الدروس والملفات</button>' || empty("لا مقررات بعد.");
     } else if (screen === "lessons") {
@@ -375,8 +392,63 @@ function dashboardHtml(state) {
         `<div class="row"><span>${esc(t.subject)}</span><span class="muted">${esc(statusAr(t.status))}</span></div>`).join("")
         || empty("لا تذاكر بعد.")}
         <button data-action="newTicket" class="secondary">تذكرة جديدة</button>`;
+    } else if (screen === "course") {
+      const course = coursesById.get(selectedCourseId) || (d.courses || [])[0];
+      const tabs = [["lessons", "الدروس"], ["exams", "الاختبارات"], ["files", "الملفات"], ["grades", "الدرجات"]];
+      const tabNav = `<nav>${tabs.map(([id, label]) =>
+        `<button data-action="courseTab" data-screen="${id}" class="${courseTab === id ? "active" : ""}">${label}</button>`).join("")}</nav>`;
+      let tabBody = "";
+      if (!course) tabBody = empty("لا مقرر محدد.");
+      else if (courseTab === "lessons") {
+        tabBody = (d.lessons || []).filter((l) => l.course_id === course.id).map((l) => {
+          const done = (d.progress || []).some((p) => p.lesson_id === l.id && p.completed_at);
+          return `<div class="row"><span>${esc(l.title_ar)}${done ? ' <span class="muted">· مكتمل</span>' : ""}</span>
+            <button data-action="openLesson" data-slug="${esc(course.slug || "")}" data-lesson="${esc(l.slug || "")}" class="mini">تشغيل</button></div>`;
+        }).join("") || empty("لا دروس بعد.");
+      } else if (courseTab === "exams") {
+        tabBody = (d.attempts || []).map((a) => {
+          const quiz = (d.quizzes || []).find((q) => q.id === a.quiz_id);
+          return `<div class="row"><span>${esc(quiz?.title_ar || "محاولة")}</span><span class="muted">${a.submitted_at ? `${esc(Math.round(Number(a.score ?? 0)))}٪` : "قيد الحل"}</span></div>`;
+        }).join("") || empty("لا محاولات بعد.");
+      } else if (courseTab === "files") {
+        tabBody = filesError ? empty("تعذر جلب الملفات.")
+          : files?.length ? files.map((file) => `<div class="row"><span dir="ltr">${esc(file.name)}</span>
+              <button data-action="openFile" data-id="${esc(file.id)}" class="mini">فتح في المحرر</button></div>`).join("")
+          : empty("لا ملفات بعد.");
+      } else {
+        const p = courseProgress(course.id);
+        tabBody = `<div class="row"><span>الدروس المكتملة</span><span class="muted">${p.done} من ${p.total}</span></div>
+          <div class="row"><span>التقدم</span><span class="muted">${p.pct}٪</span></div>`;
+      }
+      body = `<button data-action="nav" data-screen="courses" class="secondary mini">مقرراتي</button>
+        <h2>${esc(course?.title_ar || "المقرر")}</h2>${tabNav}${tabBody}`;
     } else if (screen === "settings") {
-      body = `
+      const tabs = [["profile", "الملف الشخصي"], ["security", "الأمان"], ["notifications", "الإشعارات"], ["language", "اللغة"]];
+      const tabNav = `<nav class="settingsNav">${tabs.map(([id, label]) =>
+        `<button data-action="settingsTab" data-screen="${id}" class="${settingsTab === id ? "active" : ""}">${label}</button>`).join("")}</nav>`;
+      let tabBody = "";
+      if (settingsTab === "profile") {
+        tabBody = `
+        <div class="card">
+          <div class="title">${esc(d.profile?.full_name || m.full_name || d.user?.email || "طالب رؤيا أكاديمي")}</div>
+          <div class="muted" dir="ltr">${esc(d.user?.email || "")}</div>
+          <div class="muted">${esc([universityName, levelLabel].filter(Boolean).join(" · ") || "الجامعة والمستوى غير مسجلين")}</div>
+          <div class="muted">إعداد الحساب: ${onboarded ? "مكتمل" : "غير مكتمل"}</div>
+        </div>
+        <button data-action="onboarding" class="secondary">${onboarded ? "تعديل الجامعة والمواد" : "إكمال إعداد الحساب"}</button>`;
+      } else if (settingsTab === "security") {
+        tabBody = `<div class="row"><span>البريد</span><span class="muted" dir="ltr">${esc(d.user?.email || "")}</span></div>
+        <button data-action="settings" class="secondary">إعدادات الحساب على الموقع</button>
+        <button data-action="signout" class="secondary">تسجيل الخروج</button>`;
+      } else if (settingsTab === "notifications") {
+        tabBody = `<button data-action="settings" class="secondary">تفضيلات الإشعارات على الموقع</button>`;
+      } else {
+        tabBody = `<div class="row"><span>لغة الواجهة</span><span class="muted">العربية</span></div>
+        <button data-action="theme" class="secondary">المظهر</button>`;
+      }
+      body = `${tabNav}${tabBody}
+        <button data-action="refresh" class="secondary">تحديث</button>`;
+      if (false) body = `
         <div class="card">
           <div class="title">${esc(d.profile?.full_name || m.full_name || d.user?.email || "طالب رؤيا أكاديمي")}</div>
           <div class="muted" dir="ltr">${esc(d.user?.email || "")}</div>
@@ -409,6 +481,8 @@ function dashboardHtml(state) {
   .title{font-weight:800;margin-bottom:4px}
   .bar{height:6px;border-radius:999px;background:var(--vscode-panel-border);margin:8px 0;overflow:hidden}
   .bar span{display:block;height:100%;background:#22c55e}
+  .badge{background:#22c55e;color:#06231b;border-radius:999px;padding:0 7px;font-size:11px;font-weight:800}
+  .profileCard{margin-top:14px}
   .row{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--vscode-panel-border);font-size:12px}
 </style></head>
 <body>
@@ -524,6 +598,24 @@ async function onMessage(message) {
   switch (message.action) {
     case "nav":
       if (message.screen) { currentScreen = message.screen; if (lastState) await render(lastState); }
+      return undefined;
+    case "toggleNav":
+      navCollapsed = !navCollapsed;
+      if (lastState) await render(lastState);
+      return undefined;
+    case "theme":
+      return vscode.commands.executeCommand("workbench.action.selectTheme");
+    case "courseDetail":
+      selectedCourseId = message.id;
+      currentScreen = "course";
+      courseTab = "lessons";
+      if (lastState) await render(lastState);
+      return undefined;
+    case "courseTab":
+      if (message.screen) { courseTab = message.screen; if (lastState) await render(lastState); }
+      return undefined;
+    case "settingsTab":
+      if (message.screen) { settingsTab = message.screen; if (lastState) await render(lastState); }
       return undefined;
     case "google": return signInBrowser();
     case "email": return signInEmail();
