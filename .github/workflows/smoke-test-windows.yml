@@ -78,7 +78,7 @@ jobs:
           Write-Host "product.json applicationName: $($product.applicationName)"
           Write-Host "product.json version: $($product.version)"
           Write-Host "product.json commit: $($product.commit)"
-          if ($product.nameShort -ne 'رؤيا أكاديمي') { throw "nameShort mismatch: $($product.nameShort)" }
+          if ($product.nameShort -ne 'Ruya Academy') { throw "nameShort mismatch: $($product.nameShort)" }
           if ($product.nameLong -ne 'رؤيا أكاديمي') { throw "nameLong mismatch: $($product.nameLong)" }
 
           function Invoke-Capture([string]$FilePath, [string[]]$Arguments, [int]$TimeoutSec = 90) {
@@ -125,7 +125,7 @@ jobs:
             "- Release: ``$env:RELEASE_TAG``"
             "- Installer SHA256: ``$env:INSTALLER_SHA256``"
             "- Main exe: ``$($exe.Name)``"
-            "- product.json nameShort/nameLong: $($product.nameShort)"
+            "- product.json nameShort: $($product.nameShort) / nameLong: $($product.nameLong)"
             "- product.json version: $($product.version)"
             '- Silent install: PASS'
             '- --version: PASS'
@@ -140,7 +140,6 @@ jobs:
 
       - name: Launch app briefly
         shell: pwsh
-        continue-on-error: true
         run: |
           $ErrorActionPreference = 'Stop'
           $userData = Join-Path $env:RUNNER_TEMP 'ruya-smoke-user-data'
@@ -160,6 +159,8 @@ jobs:
             Where-Object { $_.ProcessName -eq $proc.ProcessName }
           Write-Host "Main process alive: $([bool]$alive)"
           Write-Host "Processes with same name: $($children.Count)"
+          $children | ForEach-Object { Write-Host "Window: PID $($_.Id) title=[$($_.MainWindowTitle)]" }
+          if ($exe.Name -match '[^\x00-\x7F]') { throw "Exe name is not ASCII: $($exe.Name)" }
           $children | Select-Object Id,ProcessName,WorkingSet64 | Format-Table -AutoSize | Out-String | Write-Host
           if ($alive) {
             '- Brief launch (25s, process stayed alive): PASS' |
