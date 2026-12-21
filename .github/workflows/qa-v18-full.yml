@@ -363,7 +363,7 @@ jobs:
           $settingsPath = Join-Path $script:UserData 'User\settings.json'
           if (Test-Path $settingsPath) { Write-Host "Settings after editor mode: $(Get-Content $settingsPath -Raw)" }
           # Back button in status bar (bottom-left, above Windows taskbar)
-          $x=70; $y=$bounds.Height-52
+          $x=[int]($bounds.Width*0.07); $y=[int]($bounds.Height*0.918)
           Write-Host "Click back $x,$y"
           [MouseQA]::SetCursorPos($x,$y) | Out-Null; Start-Sleep -Milliseconds 400
           [MouseQA]::mouse_event(0x0002,0,0,0,[IntPtr]::Zero); Start-Sleep -Milliseconds 120
