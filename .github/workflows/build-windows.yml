@@ -48,10 +48,13 @@ jobs:
           Get-ChildItem $outDir -Recurse -File -Include *.map,*.pdb | Remove-Item -Force
           Get-ChildItem (Join-Path $outDir 'resources\app\extensions') -Directory -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'test' -or $_.Name -eq 'tests' } | Sort-Object { $_.FullName.Length } -Descending | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
           # Bundle the delta updater as a built-in extension.
-          $extDest = Join-Path $outDir 'resources\app\extensions\ruya-updater'
-          New-Item -ItemType Directory -Force $extDest | Out-Null
-          Copy-Item 'build\ruya-updater\*' $extDest -Recurse -Force
-          if (-not (Test-Path (Join-Path $extDest 'extension.js'))) { throw 'ruya-updater injection failed' }
+          foreach ($ext in @('ruya-updater','ruya-dashboard')) {
+            $extDest = Join-Path $outDir "resources\app\extensions\$ext"
+            New-Item -ItemType Directory -Force $extDest | Out-Null
+            Copy-Item "build\$ext\*" $extDest -Recurse -Force
+            if (-not (Test-Path (Join-Path $extDest 'extension.js'))) { throw "$ext injection failed" }
+            Write-Host "Injected built-in extension: $ext"
+          }
 
           function Get-TreeManifest([string]$Root) {
             $map = [ordered]@{}
