@@ -74,8 +74,8 @@ const store = {
 // ---- editor embedding ----
 function contentRect() {
   const [w, h] = win.getContentSize();
-  // RTL: dashboard sidebar sits on the right; editor fills the rest.
-  return { x: 0, y: 0, w: Math.max(200, w - SIDEBAR_WIDTH), h };
+  // Sidebar sits on the physical left; editor fills the rest.
+  return { x: SIDEBAR_WIDTH, y: 0, w: Math.max(200, w - SIDEBAR_WIDTH), h };
 }
 function embedSend(line) {
   if (embedHelper && !embedHelper.killed) embedHelper.stdin.write(line + "\n");
@@ -131,11 +131,11 @@ function showDashboard() {
 }
 
 // Shell chrome shown while the editor section is open: dashboard sidebar
-// (right, RTL) with back navigation; editor window fills the rest.
+// (physical left, RTL content) with back navigation; editor fills the rest.
 function renderShellChrome() {
   const html = `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8">
 <style>body{font-family:"IBM Plex Sans Arabic","Segoe UI",system-ui,sans-serif;margin:0;background:#F7F8F5;color:#102018}
-aside{position:fixed;top:0;right:0;width:${SIDEBAR_WIDTH}px;height:100vh;padding:16px 12px;box-sizing:border-box;background:#FFFFFF;border-left:1px solid #DCE5DC}
+aside{position:fixed;top:0;left:0;width:${SIDEBAR_WIDTH}px;height:100vh;padding:16px 12px;box-sizing:border-box;background:#FFFFFF;border-right:1px solid #DCE5DC}
 .brandLockup{display:flex;align-items:center;gap:10px;padding:4px 8px 16px}
 .logoMark{width:36px;height:36px}
 .brandName{font-size:16px;font-weight:700;line-height:1.35}
@@ -146,7 +146,7 @@ button svg{width:20px;height:20px;color:#5A6B5E;flex:none}
 button:hover{background:#EEF3EE}
 button.active{background:#E2F4E9;color:#0B3D2E;font-weight:600}
 button.active svg{color:#176B4D}
-button.active::before{content:"";position:absolute;right:0;top:12px;bottom:12px;width:3px;border-radius:2px;background:#1FA36B}
+button.active::before{content:"";position:absolute;left:0;top:12px;bottom:12px;width:3px;border-radius:2px;background:#1FA36B}
 :focus-visible{outline:2px solid #1FA36B;outline-offset:2px}</style></head><body>
 <aside><div class="brandLockup"><svg class="logoMark" viewBox="0 0 64 64" role="img" aria-label="رؤيا أكاديمي"><defs><linearGradient id="lgf" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse"><stop stop-color="#176B4D"/><stop offset=".55" stop-color="#0B3D2E"/><stop offset="1" stop-color="#06231B"/></linearGradient><linearGradient id="lgo" x1="14" y1="12" x2="50" y2="54" gradientUnits="userSpaceOnUse"><stop stop-color="#BFE8D2"/><stop offset="1" stop-color="#22C55E"/></linearGradient></defs><rect x="2" y="2" width="60" height="60" rx="16" fill="url(#lgf)"/><rect x="2.75" y="2.75" width="58.5" height="58.5" rx="15.25" fill="none" stroke="#BFE8D2" stroke-opacity=".45" stroke-width="1.5"/><path d="M13 21.5 32 12l19 9.5-19 9.5z" fill="url(#lgo)"/><path d="M46 25v8" stroke="#BFE8D2" stroke-width="3" stroke-linecap="round"/><circle cx="46" cy="36" r="3" fill="#BFE8D2"/><circle cx="23.5" cy="36" r="8" fill="#fff"/><circle cx="40.5" cy="36" r="8" fill="#fff"/><circle cx="23.5" cy="36.5" r="3.6" fill="#06231B"/><circle cx="40.5" cy="36.5" r="3.6" fill="#06231B"/><circle cx="22.2" cy="35.1" r="1.2" fill="#fff"/><circle cx="39.2" cy="35.1" r="1.2" fill="#fff"/><path d="M32 47c-4.8-3.2-10.2-4.3-16-3.4v10.2c5.8-.9 11.2.2 16 3.4 4.8-3.2 10.2-4.3 16-3.4V43.6c-5.8-.9-11.2.2-16 3.4Z" fill="url(#lgo)"/><path d="M32 47v10.2" stroke="#06231B" stroke-width="2" stroke-linecap="round"/></svg><div><div class="brandName">رؤيا أكاديمي</div><div class="brandSub" dir="ltr">RUYA ACADEMY</div></div></div>
 <div class="groupLabel">الأدوات</div>
