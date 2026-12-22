@@ -133,7 +133,7 @@ jobs:
             if (Test-Path (Join-Path $installDir "resources\app\extensions\$ext")) { throw "Dashboard/updater must not live in editor: $ext" }
           }
           $dashboardJs = Get-Content (Join-Path $shellDir 'dashboard.cjs') -Raw -Encoding UTF8
-          foreach ($marker in @('الرئيسية','مقرراتي','الجدول','الاختبارات','الشهادات','الطلبات','الإشعارات','الدعم','الإعدادات','المحرر','تسجيل الدخول','التحديثات','التحقق من التحديثات','إصدار التطبيق','أكمل من حيث توقفت','typedCode','prefers-reduced-motion','heroCard','authShell','الوضع الليلي')) {
+          foreach ($marker in @('الرئيسية','مقرراتي','الجدول','الاختبارات','الشهادات','الطلبات','الإشعارات','الدعم','الإعدادات','المحرر','تسجيل الدخول','التحديثات','التحقق من التحديثات','إصدار التطبيق','أكمل من حيث توقفت','typedCode','prefers-reduced-motion','continueCard','navGroup','listRow','authShell','الوضع الليلي')) {
             if ($dashboardJs -notmatch [regex]::Escape($marker)) { throw "shell dashboard marker missing: $marker" }
           }
           if ($product.defaultSettings.'chat.disableAIFeatures' -ne $true) { throw 'Copilot chat not disabled by default' }
