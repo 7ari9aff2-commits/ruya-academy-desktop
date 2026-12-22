@@ -295,7 +295,7 @@ const LOGO_SVG = `<svg class="logoMark" viewBox="0 0 64 64" role="img" aria-labe
 let theme = "light"; // "light" | "dark", persisted in the shell store
 
 function dashboardHtml(state) {
-  const { signedIn, googleEnabled, data, error, exams, examsError, files, filesError, meta } = state;
+  const { signedIn, guest, googleEnabled, data, error, exams, examsError, files, filesError, meta } = state;
   const screen = state.screen || currentScreen;
   const dd = data?.data || data || {};
   const badges = {
@@ -303,7 +303,7 @@ function dashboardHtml(state) {
     support: (dd.tickets || []).filter((t) => t.status === "open" || t.status === "answered").length,
   };
   const navBtn = ([id, label, ic]) => `<button data-action="nav" data-screen="${id}" class="navItem ${screen === id ? "active" : ""}" ${screen === id ? 'aria-current="page"' : ""}>${icon(ic)}<span class="navLabel">${label}</span>${badges[id] ? `<span class="badge">${badges[id]}</span>` : ""}</button>`;
-  const profileName = dd.profile?.full_name || meta?.full_name || dd.user?.email || "طالب رؤيا أكاديمي";
+  const profileName = guest ? "زائر" : (dd.profile?.full_name || meta?.full_name || dd.user?.email || "طالب رؤيا أكاديمي");
   const themeBtn = `<button data-action="theme" class="iconBtn" aria-label="${theme === "dark" ? "الوضع النهاري" : "الوضع الليلي"}" title="${theme === "dark" ? "الوضع النهاري" : "الوضع الليلي"}">${icon(theme === "dark" ? "sun" : "moon")}</button>`;
   const navGroup = (label, items) => `<div class="navGroup"><div class="navGroupLabel">${label}</div>${items.map(navBtn).join("")}</div>`;
   const nav = signedIn && data ? `
@@ -316,7 +316,7 @@ function dashboardHtml(state) {
     <div class="profileCard">
       <span class="avatar" aria-hidden="true">${esc(String(profileName).trim().charAt(0) || "ر")}</span>
       <span class="profileMeta"><span class="profileName">${esc(profileName)}</span>
-      <span class="profileEmail" dir="ltr">${esc(dd.user?.email || "")}</span></span>
+      <span class="profileEmail">${guest ? "وضع محلي" : esc(dd.user?.email || "")}</span></span>
       <button data-action="nav" data-screen="settings" class="iconBtn ${screen === "settings" ? "active" : ""}" aria-label="الإعدادات" title="الإعدادات">${icon("settings")}</button>
       ${themeBtn}
     </div>
@@ -408,9 +408,9 @@ function dashboardHtml(state) {
               <span class="rowMeta">${prog.done} من ${prog.total} درسًا · <span dir="ltr">${prog.pct}%</span></span></div>` : ""}
             <button data-action="openLesson" data-slug="${esc(lastCourse.slug || "")}" data-lesson="${esc(lastLesson?.slug || "")}" class="primaryBtn inline">${icon("play")}<span>متابعة الدرس</span></button>`
             : `
-            <h2 class="continueTitle">لا مقررات بعد</h2>
-            <div class="continueLesson">مقرراتك ستظهر هنا فور تفعيلها، وستبدأ من آخر درس توقفت عنده.</div>
-            <button data-action="nav" data-screen="courses" class="primaryBtn inline"><span>عرض مقرراتي</span></button>`}
+            <h2 class="continueTitle">${guest ? "ابدأ من المحرر" : "لا مقررات بعد"}</h2>
+            <div class="continueLesson">${guest ? "أنت في الوضع المحلي دون حساب. المحرر وملفاتك على جهازك متاحة الآن، وتسجيل الدخول اختياري من الإعدادات." : "مقرراتك ستظهر هنا فور تفعيلها، وستبدأ من آخر درس توقفت عنده."}</div>
+            ${guest ? `<button data-action="editor" class="primaryBtn inline">${icon("code")}<span>فتح المحرر</span></button>` : `<button data-action="nav" data-screen="courses" class="primaryBtn inline"><span>عرض مقرراتي</span></button>`}`}
           </div>
           <div class="continueSide" aria-hidden="true"><span class="ring r1"></span><span class="ring r2"></span><span class="dot d1"></span><span class="dot d2"></span><span class="playDisc">${icon("play")}</span></div>
         </section>
@@ -543,7 +543,21 @@ function dashboardHtml(state) {
       const tabNav = `<nav class="tabs settingsNav">${tabs.map(([id, label]) =>
         `<button data-action="settingsTab" data-screen="${id}" class="tab ${settingsTab === id ? "active" : ""}">${label}</button>`).join("")}</nav>`;
       let tabBody = "";
-      if (settingsTab === "profile") {
+      if (settingsTab === "profile" && guest) {
+        tabBody = `
+        <div class="card">
+          <div class="title">زائر — وضع محلي</div>
+          <div class="muted">تستخدم التطبيق والمحرر دون حساب. سجّل الدخول اختياريًا لمزامنة مقرراتك وتقدمك.</div>
+        </div>
+        <div class="loginCard" style="max-width:400px">
+          <label for="email">البريد الإلكتروني</label>
+          <input id="email" type="email" dir="ltr" autocomplete="username" placeholder="name@example.com">
+          <label for="password">كلمة المرور</label>
+          <input id="password" type="password" dir="ltr" autocomplete="current-password" placeholder="••••••••">
+          <button data-action="login" class="primaryBtn">تسجيل الدخول</button>
+          ${googleEnabled === true ? `<button data-action="google" class="secondaryBtn">المتابعة باستخدام Google</button>` : ""}
+        </div>`;
+      } else if (settingsTab === "profile") {
         tabBody = `
         <div class="card">
           <div class="title">${esc(d.profile?.full_name || m.full_name || d.user?.email || "طالب رؤيا أكاديمي")}</div>
@@ -553,7 +567,10 @@ function dashboardHtml(state) {
         </div>
         <button data-action="onboarding" class="secondaryBtn inline">${onboarded ? "تعديل الجامعة والمواد" : "إكمال إعداد الحساب"}</button>`;
       } else if (settingsTab === "security") {
-        tabBody = `<div class="row"><span>البريد</span><span class="muted" dir="ltr">${esc(d.user?.email || "")}</span></div>
+        tabBody = guest
+          ? `<div class="row"><span>الحساب</span><span class="muted">غير مسجّل — وضع محلي</span></div>
+        <button data-action="settingsTab" data-screen="profile" class="secondaryBtn inline">تسجيل الدخول اختياريًا</button>`
+          : `<div class="row"><span>البريد</span><span class="muted" dir="ltr">${esc(d.user?.email || "")}</span></div>
         <button data-action="settings" class="secondaryBtn inline">إعدادات الحساب على الموقع</button>
         <button data-action="signout" class="secondaryBtn inline">تسجيل الخروج</button>`;
       } else if (settingsTab === "notifications") {
@@ -839,6 +856,22 @@ async function enterEditorMode(filePath) { mode = "editor"; deps.openEditor(file
 function openDashboardPanel() { return panelRef; }
 async function closeWelcomeTabs() {}
 
+// Guest/local mode: no sign-in gate. The app opens straight to the
+// dashboard with honest empty local data; sign-in is optional later
+// from settings/profile and only then loads the student's real data.
+function guestState(googleEnabled) {
+  return {
+    signedIn: true, guest: true, googleEnabled,
+    data: { data: {
+      profile: { full_name: "زائر" }, user: { email: "" },
+      enrollments: [], courses: [], lessons: [], progress: [],
+      mastery: [], attempts: [], quizzes: [], notifications: [],
+      tickets: [], orders: [], certificates: [], lessonCounts: {},
+    } },
+    exams: [], examsError: false, files: [], filesError: false, meta: {},
+  };
+}
+
 async function refreshDashboard() {
   try {
     const savedTheme = await deps.store.get("state:ruya.theme");
@@ -847,7 +880,7 @@ async function refreshDashboard() {
   const token = await accessToken();
   let googleEnabled = null;
   try { googleEnabled = (await platformConfig()).googleEnabled; } catch { /* honest unknown */ }
-  if (!token) return render({ signedIn: false, googleEnabled });
+  if (!token) return render(guestState(googleEnabled));
   await render({ signedIn: true, googleEnabled, data: null });
   try {
     const [dashboard, examsRes, filesRes, meta] = await Promise.all([
@@ -858,7 +891,7 @@ async function refreshDashboard() {
     ]);
     if (dashboard.status === 401) {
       await clearSession();
-      return render({ signedIn: false, googleEnabled });
+      return render(guestState(googleEnabled));
     }
     if (dashboard.status !== 200) throw new Error(`تعذر تحميل اللوحة (${dashboard.status}).`);
     const examsJson = examsRes.json?.data || examsRes.json;

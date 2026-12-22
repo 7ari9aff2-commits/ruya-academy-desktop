@@ -162,9 +162,6 @@ jobs:
 
       - name: Launch shell dashboard, screenshot, then editor section embedded
         shell: pwsh
-        env:
-          QA_TEST_EMAIL: ${{ secrets.QA_TEST_EMAIL }}
-          QA_TEST_PASSWORD: ${{ secrets.QA_TEST_PASSWORD }}
         run: |
           $ErrorActionPreference = 'Stop'
           Add-Type -AssemblyName System.Windows.Forms,System.Drawing
@@ -187,36 +184,10 @@ jobs:
           Write-Host "Shell window title: [$($alive.MainWindowTitle)]"
           if ($alive.MainWindowTitle -eq 'Error' -or -not $alive.MainWindowTitle) { throw "Shell window failed: title [$($alive.MainWindowTitle)]" }
           Save-Shot 'ruya-dashboard.png'
-          Save-Shot 'batch1-signin.png'
-          # Sign in with the QA test student (secrets; never echoed) and
-          # screenshot the dashboard home. Paste via clipboard so password
-          # special characters cannot break SendKeys escaping.
-          if ($env:QA_TEST_EMAIL -and $env:QA_TEST_PASSWORD) {
-            Add-Type -AssemblyName System.Windows.Forms
-            $wshell = New-Object -ComObject WScript.Shell
-            [void]$wshell.AppActivate($alive.Id)
-            Start-Sleep -Seconds 1
-            # Dismiss any update dialog so it cannot swallow the paste.
-            [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
-            Start-Sleep -Milliseconds 600
-            Set-Clipboard -Value $env:QA_TEST_EMAIL
-            [System.Windows.Forms.SendKeys]::SendWait('^v')
-            Start-Sleep -Milliseconds 400
-            [System.Windows.Forms.SendKeys]::SendWait('{TAB}')
-            Start-Sleep -Milliseconds 400
-            Set-Clipboard -Value $env:QA_TEST_PASSWORD
-            [System.Windows.Forms.SendKeys]::SendWait('^v')
-            Start-Sleep -Milliseconds 400
-            [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
-            Set-Clipboard -Value ' '
-            Write-Host 'QA sign-in submitted, waiting 20s for dashboard home...'
-            Start-Sleep -Seconds 20
-            Save-Shot 'batch1-home.png'
-            $logPath2 = Join-Path $env:APPDATA 'Ruya Academy Shell\shell.log'
-            if (Test-Path $logPath2) { Get-Content $logPath2 -Tail 10 | Write-Host }
-          } else {
-            Write-Host 'QA secrets missing; home screenshot skipped'
-          }
+          # Guest mode: no sign-in gate. The first screen must already
+          # be the dashboard home (sidebar + continue card), so this
+          # shot is the guest-home evidence with zero credentials used.
+          Save-Shot 'guest-home.png'
           # Editor section inside the shell
           Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
           Start-Sleep -Seconds 3
@@ -243,6 +214,5 @@ jobs:
           path: |
             ruya-dashboard.png
             ruya-editor.png
-            batch1-signin.png
-            batch1-home.png
+            guest-home.png
           if-no-files-found: warn
