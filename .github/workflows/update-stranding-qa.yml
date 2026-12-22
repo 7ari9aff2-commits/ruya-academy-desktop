@@ -106,7 +106,7 @@ jobs:
           if ($product.commit -ne $env:BASE_COMMIT) { throw 'Installed base commit != base manifest commit' }
           # The stranded entry point: shortcut to the exe with NO arguments.
           $desktop = [Environment]::GetFolderPath('Desktop')
-          $lnkPath = Join-Path $desktop 'رؤيا أكاديمي.lnk'
+          $lnkPath = Join-Path $desktop 'Ruya Academy.lnk'  # ASCII name: runner codepage mangles Arabic .lnk filenames
           $shell = New-Object -ComObject WScript.Shell
           $lnk = $shell.CreateShortcut($lnkPath)
           $lnk.TargetPath = $exe.FullName
