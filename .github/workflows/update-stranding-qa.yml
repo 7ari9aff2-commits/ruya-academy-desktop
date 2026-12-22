@@ -1,0 +1,285 @@
+name: Update Stranding QA (old shortcut -> cumulative delta -> shell)
+
+# Regression test for the desktop-v15 stranding: the shell used to be
+# gated on a --ruya-shell argv flag, so old shortcuts / the apply-update
+# relaunch helper (no flag) opened the bare editor, and the endpoint
+# served delta:null for v15 (silent full download). This workflow:
+#   1. installs desktop-v15, creates an OLD shortcut (exe, no arguments)
+#   2. launches that shortcut (stranded editor), screenshots it
+#   3. applies the cumulative delta desktop-v15 -> target directly
+#      (the delta the endpoint must serve for the v15 commit), using
+#      the apply helper shipped in the v15 install, as a real client
+#   4. relaunches the SAME old shortcut: must open the shell dashboard
+#      (default-shell gate), screenshots + asserts title/product commit
+#   5. verifies the new apply-update repairs shortcut arguments
+#   6. exercises the new updater against a mock loopback endpoint:
+#      immediate check on startup, visible progress/status, ready prompt
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_tag:
+        description: "Stranded base release tag"
+        required: false
+        default: "desktop-v15"
+      target_tag:
+        description: "Target release tag (empty = latest desktop-v*)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  stranding:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BASE_TAG: ${{ inputs.base_tag }}
+      TARGET_TAG_INPUT: ${{ inputs.target_tag }}
+      INSTALL_DIR: C:\RuyaStranding
+    steps:
+      - name: Resolve target, verify cumulative delta exists for base
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $targetTag = $env:TARGET_TAG_INPUT
+          if (-not $targetTag) {
+            $releases = gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=30" | ConvertFrom-Json
+            $target = $releases | Where-Object { $_.tag_name -like 'desktop-v*' -and -not $_.draft } |
+              Sort-Object published_at -Descending | Select-Object -First 1
+            if (-not $target) { throw 'No desktop-v* release found' }
+            $targetTag = $target.tag_name
+          }
+          Write-Host "Base: $env:BASE_TAG  Target: $targetTag"
+          "TARGET_TAG=$targetTag" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          New-Item -ItemType Directory -Force target-release, base-release | Out-Null
+          gh release download $targetTag --repo $env:GITHUB_REPOSITORY --dir target-release --clobber `
+            --pattern 'update-manifest.json' --pattern 'files-manifest.json'
+          if ($LASTEXITCODE -ne 0) { throw "Target manifest download failed $LASTEXITCODE" }
+          gh release download $env:BASE_TAG --repo $env:GITHUB_REPOSITORY --dir base-release --clobber `
+            --pattern 'Ruya-Academy-Setup-x64.exe' --pattern 'update-manifest.json'
+          if ($LASTEXITCODE -ne 0) { throw "Base download failed $LASTEXITCODE" }
+          $manifest = Get-Content target-release\update-manifest.json -Raw | ConvertFrom-Json
+          $baseManifest = Get-Content base-release\update-manifest.json -Raw | ConvertFrom-Json
+          Write-Host "Target commit $($manifest.commit) desktopTag $($manifest.desktopTag)"
+          Write-Host "Base commit $($baseManifest.commit)"
+          $entry = @($manifest.deltas) | Where-Object { $_.fromCommit -eq $baseManifest.commit } | Select-Object -First 1
+          if (-not $entry) { throw "No cumulative delta in $targetTag manifest for base $env:BASE_TAG commit $($baseManifest.commit)" }
+          Write-Host "Cumulative delta: $($entry.file) fromTag $($entry.fromTag) size $($entry.size)"
+          gh release download $targetTag --repo $env:GITHUB_REPOSITORY --dir . --clobber --pattern $entry.file
+          if ($LASTEXITCODE -ne 0) { throw "Delta download failed $LASTEXITCODE" }
+          $sha = (Get-FileHash $entry.file -Algorithm SHA256).Hash.ToLower()
+          if ($sha -ne $entry.sha256.ToLower()) { throw "Delta sha256 mismatch: $sha != $($entry.sha256)" }
+          "DELTA_FILE=$($entry.file)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "TARGET_COMMIT=$($manifest.commit)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "BASE_COMMIT=$($baseManifest.commit)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          # Live endpoint coordination check (reported, not fatal here:
+          # endpoint env is set on the platform side). A v15 client must
+          # receive this cumulative delta, not delta:null + full installer.
+          try {
+            $resp = Invoke-RestMethod -Uri "https://ruya-academy.vercel.app/api/desktop/update/delta/win32-x64/stable/$($baseManifest.commit)" -TimeoutSec 20
+            if ($resp.delta) {
+              Write-Host "Live endpoint for $env:BASE_TAG commit: delta $($resp.delta.url) -> commit $($resp.commit)"
+              "- Live endpoint serves cumulative delta for $env:BASE_TAG : PASS" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            } else {
+              Write-Warning "Live endpoint for $env:BASE_TAG commit still returns delta:null (full installer). Endpoint env not yet updated."
+              "- Live endpoint for $env:BASE_TAG still delta:null (endpoint env pending)" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            }
+          } catch { Write-Warning "Live endpoint check failed: $($_.Exception.Message)" }
+
+      - name: Install base, create OLD shortcut (no arguments), launch it
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Test-Path $env:INSTALL_DIR) { Remove-Item $env:INSTALL_DIR -Recurse -Force }
+          $proc = Start-Process -FilePath "$PWD\base-release\Ruya-Academy-Setup-x64.exe" `
+            -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',"/DIR=$env:INSTALL_DIR") -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "Base installer failed $($proc.ExitCode)" }
+          $exe = Get-ChildItem $env:INSTALL_DIR -File -Filter *.exe |
+            Where-Object { $_.Name -notlike 'unins*' } | Sort-Object Length -Descending | Select-Object -First 1
+          "MAIN_EXE=$($exe.FullName)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "EXE_NAME=$($exe.BaseName)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          $product = Get-Content (Join-Path $env:INSTALL_DIR 'resources\app\product.json') -Raw | ConvertFrom-Json
+          Write-Host "Installed base commit $($product.commit)"
+          if ($product.commit -ne $env:BASE_COMMIT) { throw 'Installed base commit != base manifest commit' }
+          # The stranded entry point: shortcut to the exe with NO arguments.
+          $desktop = [Environment]::GetFolderPath('Desktop')
+          $lnkPath = Join-Path $desktop 'رؤيا أكاديمي.lnk'
+          $shell = New-Object -ComObject WScript.Shell
+          $lnk = $shell.CreateShortcut($lnkPath)
+          $lnk.TargetPath = $exe.FullName
+          $lnk.Arguments = ''
+          $lnk.WorkingDirectory = $env:INSTALL_DIR
+          $lnk.Save()
+          "OLD_SHORTCUT=$lnkPath" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Old shortcut: $lnkPath -> $($exe.FullName) (no arguments)"
+
+          Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+          function Save-Shot([string]$Name) {
+            $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $bounds.Width,$bounds.Height
+            $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+            $gfx.CopyFromScreen($bounds.Location,[System.Drawing.Point]::Empty,$bounds.Size)
+            $bmp.Save("$PWD\$Name",[System.Drawing.Imaging.ImageFormat]::Png)
+            $gfx.Dispose(); $bmp.Dispose()
+            Write-Host "Screenshot $Name : $((Get-Item "$PWD\$Name").Length) bytes"
+          }
+          Start-Process -FilePath $lnkPath
+          Write-Host 'Launched old shortcut, waiting 30s...'
+          Start-Sleep -Seconds 30
+          Get-Process -Name $exe.BaseName -ErrorAction SilentlyContinue |
+            ForEach-Object { Write-Host "Window: PID $($_.Id) title=[$($_.MainWindowTitle)]" }
+          Save-Shot 'stranded-base.png'
+          Get-Process -Name $exe.BaseName -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 3
+
+      - name: Apply cumulative delta with the base install helper
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $PWD 'delta-extracted'
+          if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+          Expand-Archive -LiteralPath $env:DELTA_FILE -DestinationPath $stage -Force
+          $meta = Get-Content (Join-Path $stage 'delta.json') -Raw | ConvertFrom-Json
+          Write-Host "Delta $($meta.fromCommit) -> $($meta.toCommit): $(@($meta.files).Count) files, $(@($meta.deletions).Count) deletions"
+          if ($meta.fromCommit -ne $env:BASE_COMMIT) { throw 'Delta fromCommit != base commit' }
+          if ($meta.toCommit -ne $env:TARGET_COMMIT) { throw 'Delta toCommit != target commit' }
+          $helpers = @(
+            (Join-Path $env:INSTALL_DIR 'resources\app\extensions\ruya-updater\apply-update.ps1'),
+            (Join-Path $env:INSTALL_DIR 'resources\app\out\ruya-shell\apply-update.ps1')
+          )
+          $helper = $helpers | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $helper) { throw 'apply-update.ps1 not found in base install' }
+          Write-Host "Apply helper (shipped in $env:BASE_TAG): $helper"
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $helper -Mode delta -StagingDir $stage -InstallDir $env:INSTALL_DIR -ExePath $env:MAIN_EXE
+          if ($LASTEXITCODE -ne 0) { throw "Delta apply failed $LASTEXITCODE" }
+          $product = Get-Content (Join-Path $env:INSTALL_DIR 'resources\app\product.json') -Raw | ConvertFrom-Json
+          Write-Host "After delta: commit $($product.commit) ruyaDesktopTag $($product.ruyaDesktopTag)"
+          if ($product.commit -ne $env:TARGET_COMMIT) { throw 'Product commit after delta != target commit' }
+          if ($product.ruyaDesktopTag -ne $env:TARGET_TAG) { throw "ruyaDesktopTag $($product.ruyaDesktopTag) != $env:TARGET_TAG" }
+          "- Cumulative delta $env:BASE_TAG -> $env:TARGET_TAG applied with base helper: PASS" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: Relaunch SAME old shortcut, must open shell dashboard
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+          function Save-Shot([string]$Name) {
+            $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $bounds.Width,$bounds.Height
+            $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+            $gfx.CopyFromScreen($bounds.Location,[System.Drawing.Point]::Empty,$bounds.Size)
+            $bmp.Save("$PWD\$Name",[System.Drawing.Imaging.ImageFormat]::Png)
+            $gfx.Dispose(); $bmp.Dispose()
+            Write-Host "Screenshot $Name : $((Get-Item "$PWD\$Name").Length) bytes"
+          }
+          $shell = New-Object -ComObject WScript.Shell
+          $lnk = $shell.CreateShortcut($env:OLD_SHORTCUT)
+          Write-Host "Shortcut before relaunch: target=$($lnk.TargetPath) arguments=[$($lnk.Arguments)]"
+          Start-Process -FilePath $env:OLD_SHORTCUT
+          Write-Host 'Relaunched same old shortcut, waiting 25s...'
+          Start-Sleep -Seconds 25
+          $procs = @(Get-Process -Name $env:EXE_NAME -ErrorAction SilentlyContinue)
+          $procs | ForEach-Object { Write-Host "Window: PID $($_.Id) title=[$($_.MainWindowTitle)]" }
+          $titles = @($procs | ForEach-Object { $_.MainWindowTitle } | Where-Object { $_ })
+          Save-Shot 'updated-shell-dashboard.png'
+          $logPath = Join-Path $env:APPDATA 'Ruya Academy Shell\shell.log'
+          if (Test-Path $logPath) { Get-Content $logPath -Tail 20 | Write-Host }
+          if ($titles -notcontains 'رؤيا أكاديمي') { throw "Shell dashboard window not found after relaunch. Titles: $($titles -join ' | ')" }
+          if (-not (Test-Path $logPath)) { throw 'shell.log missing: shell did not start' }
+          $log = Get-Content $logPath -Raw
+          if ($log -notmatch [regex]::Escape($env:TARGET_TAG)) { throw "shell.log does not record $env:TARGET_TAG startup" }
+          "- Same old shortcut (no arguments) relaunches into shell dashboard $env:TARGET_TAG : PASS" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          $procs | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 3
+
+      - name: New apply-update repairs shortcut arguments
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Empty delta through the NEW helper: only shortcut repair runs.
+          $stage = Join-Path $PWD 'empty-delta'
+          New-Item -ItemType Directory -Force (Join-Path $stage 'files') | Out-Null
+          [ordered]@{ fromCommit = $env:TARGET_COMMIT; toCommit = $env:TARGET_COMMIT; files = @(); deletions = @() } |
+            ConvertTo-Json | Set-Content (Join-Path $stage 'delta.json') -Encoding UTF8
+          $helper = Join-Path $env:INSTALL_DIR 'resources\app\out\ruya-shell\apply-update.ps1'
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $helper -Mode delta -StagingDir $stage -InstallDir $env:INSTALL_DIR -ExePath $env:MAIN_EXE
+          if ($LASTEXITCODE -ne 0) { throw "New apply-update failed $LASTEXITCODE" }
+          $shell = New-Object -ComObject WScript.Shell
+          $lnk = $shell.CreateShortcut($env:OLD_SHORTCUT)
+          Write-Host "Shortcut after repair: target=$($lnk.TargetPath) arguments=[$($lnk.Arguments)]"
+          if ($lnk.Arguments -ne '--ruya-shell') { throw "Shortcut not repaired: arguments=[$($lnk.Arguments)]" }
+          '- apply-update repairs old shortcut to --ruya-shell: PASS' | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: Updater immediate check + visible progress (mock endpoint)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Craft a tiny delta from the installed commit to a fake newer
+          # commit and serve its descriptor from a loopback mock endpoint.
+          $fakeCommit = 'f' * 40
+          $stage = Join-Path $PWD 'mock-delta-stage'
+          $markerRel = 'resources/app/out/ruya-shell/qa-update-marker.txt'
+          $markerPath = Join-Path (Join-Path $stage 'files') ($markerRel -replace '/','\')
+          New-Item -ItemType Directory -Force (Split-Path $markerPath -Parent) | Out-Null
+          Set-Content $markerPath 'qa' -Encoding UTF8
+          $markerSha = (Get-FileHash $markerPath -Algorithm SHA256).Hash.ToLower()
+          [ordered]@{
+            fromCommit = $env:TARGET_COMMIT; toCommit = $fakeCommit; version = '1.152.0'
+            files = @([ordered]@{ path = $markerRel; sha256 = $markerSha; size = (Get-Item $markerPath).Length })
+            deletions = @()
+          } | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $stage 'delta.json') -Encoding UTF8
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath mock-delta.zip -Force
+          $zipSha = (Get-FileHash mock-delta.zip -Algorithm SHA256).Hash.ToLower()
+          $descriptor = [ordered]@{
+            version = '1.152.0'; desktopTag = 'desktop-v999'; commit = $fakeCommit
+            timestamp = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+            delta = [ordered]@{ url = 'http://127.0.0.1:8791/mock-delta.zip'; sha256 = $zipSha; fromCommit = $env:TARGET_COMMIT; size = (Get-Item mock-delta.zip).Length }
+            full = [ordered]@{ url = 'http://127.0.0.1:8791/mock-delta.zip'; sha256 = $zipSha }
+          }
+          New-Item -ItemType Directory -Force mock-endpoint | Out-Null
+          Copy-Item mock-delta.zip mock-endpoint\
+          $descriptor | ConvertTo-Json -Depth 5 | Set-Content mock-endpoint\descriptor.json -Encoding UTF8
+          $server = Start-Process -FilePath python -ArgumentList @('-m','http.server','8791','--directory',"$PWD\mock-endpoint") -PassThru -WindowStyle Hidden
+          Start-Sleep -Seconds 2
+          # Endpoint path shape: <base>/win32-x64/stable/<commit> must
+          # return the descriptor; python http.server serves files, so
+          # point the base at a directory layout instead.
+          $env:RUYA_UPDATE_ENDPOINT = 'http://127.0.0.1:8791'
+          Write-Host 'Mock endpoint note: descriptor served via directory layout below'
+          $layout = "mock-endpoint\win32-x64\stable"
+          New-Item -ItemType Directory -Force $layout | Out-Null
+          Copy-Item mock-endpoint\descriptor.json (Join-Path $layout $env:TARGET_COMMIT) -Force
+          $logPath = Join-Path $env:APPDATA 'Ruya Academy Shell\shell.log'
+          $before = if (Test-Path $logPath) { (Get-Content $logPath -Raw).Length } else { 0 }
+          $proc = Start-Process -FilePath $env:MAIN_EXE -PassThru
+          Write-Host "Shell PID $($proc.Id) with mock endpoint, waiting 20s (immediate check)..."
+          Start-Sleep -Seconds 20
+          Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+          $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $bounds.Width,$bounds.Height
+          $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+          $gfx.CopyFromScreen($bounds.Location,[System.Drawing.Point]::Empty,$bounds.Size)
+          $bmp.Save("$PWD\updater-visible.png",[System.Drawing.Imaging.ImageFormat]::Png)
+          $gfx.Dispose(); $bmp.Dispose()
+          $log = Get-Content $logPath -Raw
+          $new = $log.Substring([Math]::Min($before, $log.Length))
+          Write-Host $new
+          Get-Process -Name $env:EXE_NAME -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
+          if ($new -notmatch 'desktop-v999') { throw 'Updater did not surface desktop-v999 from mock endpoint on startup' }
+          if ($new -notmatch 'جاهز|تنزيل') { throw 'Updater progress/ready status not logged' }
+          '- Updater immediate startup check + visible desktop-v999 progress/ready: PASS' | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: update-stranding-qa
+          path: |
+            stranded-base.png
+            updated-shell-dashboard.png
+            updater-visible.png
+          if-no-files-found: warn

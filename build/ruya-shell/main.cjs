@@ -3,7 +3,7 @@
 // window is embedded (Win32 SetParent) into the shell content area,
 // beside the dashboard sidebar. The workbench never hosts the dashboard.
 "use strict";
-const { app, BrowserWindow, ipcMain, shell, dialog, safeStorage } = require("electron");
+const { app, BrowserWindow, ipcMain, shell, dialog, safeStorage, Notification } = require("electron");
 const path = require("path");
 const fs = require("fs");
 const { spawn } = require("child_process");
@@ -28,6 +28,16 @@ function log(...args) {
       `${new Date().toISOString()} ${args.join(" ")}\n`,
     );
   } catch { /* ignore */ }
+}
+
+// Distinct per-release label (desktop-vN) injected by CI into
+// product.json; shown in dashboard settings so the user can see exactly
+// which desktop release they are on.
+function versionLabel() {
+  try {
+    const product = JSON.parse(fs.readFileSync(path.resolve(__dirname, "..", "..", "product.json"), "utf8"));
+    return product.ruyaDesktopTag || `desktop-${String(product.commit || "unknown").slice(0, 7)}`;
+  } catch { return "desktop-unknown"; }
 }
 
 // ---- session store (safeStorage-encrypted file) ----
@@ -91,7 +101,7 @@ function openEditor(filePath) {
   mode = "editor";
   renderShellChrome();
   if (!editorProc || editorProc.killed) {
-    const args = [`--user-data-dir=${editorUserDataDir()}`];
+    const args = ["--ruya-editor", `--user-data-dir=${editorUserDataDir()}`];
     if (filePath) args.push(filePath);
     editorProc = spawn(process.execPath, args, {
       detached: false, windowsHide: false,
@@ -105,7 +115,9 @@ function openEditor(filePath) {
     embedReady = true;
   } else {
     if (filePath) {
-      spawn(process.execPath, [`--user-data-dir=${editorUserDataDir()}`, filePath], { detached: true });
+      spawn(process.execPath, ["--ruya-editor", `--user-data-dir=${editorUserDataDir()}`, filePath], {
+        detached: true, env: { ...process.env, RUYA_EDITOR_SECTION: "1" },
+      });
     }
     const r = contentRect();
     embedSend(`move ${r.x} ${r.y} ${r.w} ${r.h}`);
@@ -159,8 +171,36 @@ function createWindow() {
     win = null;
   });
 
+  // Delta updater hosted by the shell (dashboard is the app, so updates
+  // arrive even if the editor section is never opened). It checks
+  // immediately on startup and reports progress visibly: taskbar
+  // progress bar, system notification, and a status line in the
+  // dashboard (settings > التحديثات, plus a manual check button there).
+  let updater = null;
+  try {
+    updater = require("./updater.cjs").init({
+      appRoot: path.resolve(__dirname, "..", ".."),
+      showMessage: async (text, ...choices) => {
+        const { response } = await dialog.showMessageBox(win, { message: text, buttons: choices.length ? choices : ["حسنًا"] });
+        return choices[response];
+      },
+      showError: (text) => dialog.showErrorBox("رؤيا أكاديمي", text),
+      quit: () => app.quit(),
+      log,
+      notify: (title, body) => {
+        try {
+          if (Notification.isSupported()) new Notification({ title, body }).show();
+        } catch { /* ignore */ }
+      },
+      setProgress: (fraction) => { if (win) win.setProgressBar(fraction); },
+      onStatus: (text) => { if (dashboard) dashboard.setUpdateStatus(text); },
+    });
+  } catch (err) { log("updater init failed", err.message); }
+
   dashboard = require("./dashboard.cjs").init({
     store,
+    versionLabel: versionLabel(),
+    checkForUpdates: () => updater && updater.checkForUpdates(true),
     render(html) { if (mode === "dashboard" && win) win.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(html)); },
     openEditor,
     showDashboard,
@@ -175,23 +215,12 @@ function createWindow() {
     toggleTheme: () => dashboard && dashboard.refresh(),
   });
   dashboard.refresh();
+  log("shell started", versionLabel(), "argv", process.argv.slice(1).join(" "));
 
-  // Delta updater hosted by the shell (dashboard is the app, so updates
-  // arrive even if the editor section is never opened).
-  try {
-    require("./updater.cjs").init({
-      appRoot: path.resolve(__dirname, "..", ".."),
-      showMessage: async (text, ...choices) => {
-        const { response } = await dialog.showMessageBox(win, { message: text, buttons: choices.length ? choices : ["حسنًا"] });
-        return choices[response];
-      },
-      showError: (text) => dialog.showErrorBox("رؤيا أكاديمي", text),
-      quit: () => app.quit(),
-    });
-  } catch (err) { log("updater init failed", err.message); }
-
-  if (process.argv.includes("--ruya-open-editor")) {
-    setTimeout(() => openEditor(), 2500);
+  const fileArg = process.argv.slice(1).find((a) =>
+    !a.startsWith("-") && !a.startsWith("ruya://") && fs.existsSync(a));
+  if (process.argv.includes("--ruya-open-editor") || fileArg) {
+    setTimeout(() => openEditor(fileArg), 2500);
   }
 }
 

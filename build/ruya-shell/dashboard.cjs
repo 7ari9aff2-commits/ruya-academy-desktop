@@ -260,6 +260,7 @@ let settingsTab = "profile";
 let navCollapsed = false;
 let selectedCourseId = null;
 let lastState = null;
+let updateStatus = "";
 const SCREENS = [
   ["home", "الرئيسية"], ["courses", "مقرراتي"], ["schedule", "الجدول"],
   ["exams", "الاختبارات"], ["certs", "الشهادات"], ["orders", "الطلبات"],
@@ -285,6 +286,8 @@ function dashboardHtml(state) {
       <div class="muted" dir="ltr">${esc(dd.user?.email || "")}</div>
       <button data-action="nav" data-screen="settings" class="secondary">الإعدادات</button>
       <button data-action="theme" class="secondary">المظهر</button>
+      <div class="muted" dir="ltr">${esc(deps.versionLabel || "")}</div>
+      ${updateStatus ? `<div class="muted">${esc(updateStatus)}</div>` : ""}
     </div>` : "";
   let body = "";
   if (!signedIn) {
@@ -456,7 +459,7 @@ function dashboardHtml(state) {
       body = `<button data-action="nav" data-screen="courses" class="secondary mini">مقرراتي</button>
         <h2>${esc(course?.title_ar || "المقرر")}</h2>${tabNav}${tabBody}`;
     } else if (screen === "settings") {
-      const tabs = [["profile", "الملف الشخصي"], ["security", "الأمان"], ["notifications", "الإشعارات"], ["language", "اللغة"]];
+      const tabs = [["profile", "الملف الشخصي"], ["security", "الأمان"], ["notifications", "الإشعارات"], ["language", "اللغة"], ["updates", "التحديثات"]];
       const tabNav = `<nav class="settingsNav">${tabs.map(([id, label]) =>
         `<button data-action="settingsTab" data-screen="${id}" class="${settingsTab === id ? "active" : ""}">${label}</button>`).join("")}</nav>`;
       let tabBody = "";
@@ -475,6 +478,10 @@ function dashboardHtml(state) {
         <button data-action="signout" class="secondary">تسجيل الخروج</button>`;
       } else if (settingsTab === "notifications") {
         tabBody = `<button data-action="settings" class="secondary">تفضيلات الإشعارات على الموقع</button>`;
+      } else if (settingsTab === "updates") {
+        tabBody = `<div class="row"><span>إصدار التطبيق</span><span class="muted" dir="ltr">${esc(deps.versionLabel || "")}</span></div>
+        ${updateStatus ? `<div class="row"><span>حالة التحديث</span><span class="muted">${esc(updateStatus)}</span></div>` : ""}
+        <button data-action="checkUpdates" class="secondary">التحقق من التحديثات</button>`;
       } else {
         tabBody = `<div class="row"><span>لغة الواجهة</span><span class="muted">العربية</span></div>
         <button data-action="theme" class="secondary">المظهر</button>`;
@@ -650,6 +657,7 @@ async function onMessage(message) {
       await clearSession();
       return refreshDashboard();
     case "refresh": return refreshDashboard();
+    case "checkUpdates": return deps.checkForUpdates && deps.checkForUpdates();
     case "editor": return vscode.commands.executeCommand("ruya.openEditor");
     case "newTicket": return newTicket(message.subject, message.body);
     case "settings": return openExternal("/dashboard");
@@ -671,6 +679,10 @@ async function onMessage(message) {
 
 return {
     refresh: refreshDashboard,
+    setUpdateStatus(text) {
+      updateStatus = text || "";
+      if (lastState && currentScreen === "settings") render(lastState);
+    },
     onMessage,
     handleUri,
     _test: { dashboardHtml },

@@ -133,10 +133,12 @@ jobs:
             if (Test-Path (Join-Path $installDir "resources\app\extensions\$ext")) { throw "Dashboard/updater must not live in editor: $ext" }
           }
           $dashboardJs = Get-Content (Join-Path $shellDir 'dashboard.cjs') -Raw -Encoding UTF8
-          foreach ($marker in @('الرئيسية','مقرراتي','الجدول','الاختبارات','الشهادات','الطلبات','الإشعارات','الدعم','الإعدادات','المحرر','تسجيل الدخول')) {
+          foreach ($marker in @('الرئيسية','مقرراتي','الجدول','الاختبارات','الشهادات','الطلبات','الإشعارات','الدعم','الإعدادات','المحرر','تسجيل الدخول','التحديثات','التحقق من التحديثات','إصدار التطبيق')) {
             if ($dashboardJs -notmatch [regex]::Escape($marker)) { throw "shell dashboard marker missing: $marker" }
           }
           if ($product.defaultSettings.'chat.disableAIFeatures' -ne $true) { throw 'Copilot chat not disabled by default' }
+          Write-Host "product.json ruyaDesktopTag: $($product.ruyaDesktopTag)"
+          if ($product.ruyaDesktopTag -notmatch '^desktop-v\d+$') { throw "ruyaDesktopTag missing/invalid: $($product.ruyaDesktopTag)" }
           Write-Host 'ruya-shell verified: dashboard shell is the app, editor hosts no dashboard'
           "MAIN_EXE=$($exe.FullName)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
           @(
@@ -172,8 +174,10 @@ jobs:
             $gfx.Dispose(); $bmp.Dispose()
             Write-Host "Screenshot $Name : $((Get-Item "$PWD\$Name").Length) bytes"
           }
-          $proc = Start-Process -FilePath $env:MAIN_EXE -ArgumentList @('--ruya-shell') -PassThru
-          Write-Host "Shell PID $($proc.Id), waiting 20s..."
+          # Plain launch with NO arguments (old shortcut / double-click):
+          # the shell dashboard must be the default, never the bare editor.
+          $proc = Start-Process -FilePath $env:MAIN_EXE -PassThru
+          Write-Host "Shell (no args) PID $($proc.Id), waiting 20s..."
           Start-Sleep -Seconds 20
           $alive = Get-Process -Id $proc.Id -ErrorAction SilentlyContinue
           if (-not $alive) { throw 'Shell process exited within 20s' }
@@ -185,7 +189,7 @@ jobs:
           Start-Sleep -Seconds 3
           Get-Process | Where-Object { $_.ProcessName -eq $proc.ProcessName } | Stop-Process -Force -ErrorAction SilentlyContinue
           Start-Sleep -Seconds 2
-          $proc2 = Start-Process -FilePath $env:MAIN_EXE -ArgumentList @('--ruya-shell','--ruya-open-editor') -PassThru
+          $proc2 = Start-Process -FilePath $env:MAIN_EXE -ArgumentList @('--ruya-open-editor') -PassThru
           Write-Host "Shell+editor PID $($proc2.Id), waiting 45s..."
           Start-Sleep -Seconds 45
           $alive2 = Get-Process -Id $proc2.Id -ErrorAction SilentlyContinue

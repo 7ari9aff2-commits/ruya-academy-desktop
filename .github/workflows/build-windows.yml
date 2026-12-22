@@ -56,6 +56,16 @@ jobs:
             if (-not (Test-Path (Join-Path $shellDest $f))) { throw "ruya-shell file missing: $f" }
           }
           Write-Host 'ruya-shell injected: dashboard shell + embedded editor section'
+          # Distinct per-release label desktop-vN inside the app itself
+          # (product.json), so dashboard settings / updater prompts show
+          # exactly which desktop release this is. Injected before the
+          # file manifest so deltas carry it like any other file.
+          $desktopTag = "desktop-v${{ github.run_number }}"
+          $productPath = Join-Path $outDir 'resources\app\product.json'
+          $product = Get-Content $productPath -Raw -Encoding UTF8 | ConvertFrom-Json
+          $product | Add-Member -NotePropertyName ruyaDesktopTag -NotePropertyValue $desktopTag -Force
+          $product | ConvertTo-Json -Depth 100 | Set-Content $productPath -Encoding UTF8
+          Write-Host "product.json ruyaDesktopTag: $desktopTag"
           foreach ($copilot in @('copilot','copilot-chat')) {
             $copilotDir = Join-Path $outDir "resources\app\extensions\$copilot"
             if (Test-Path $copilotDir) { Remove-Item $copilotDir -Recurse -Force; Write-Host "Removed built-in $copilot extension" }
@@ -247,7 +257,7 @@ jobs:
           [Setup]
           AppId={{9CBD472C-00DA-4EC6-9555-4B0841285E25}}
           AppName=رؤيا أكاديمي
-          AppVersion=1.0.0
+          AppVersion=desktop-v${{ github.run_number }}
           AppPublisher=Ruya Academy
           DefaultDirName={localappdata}\Programs\Ruya Academy
           DefaultGroupName=رؤيا أكاديمي
@@ -293,6 +303,7 @@ jobs:
           $base = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag"
           $manifest = [ordered]@{
             version = $version
+            desktopTag = $tag
             commit = $env:GITHUB_SHA
             platform = "win32-x64"
             quality = "stable"

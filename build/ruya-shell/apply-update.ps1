@@ -18,6 +18,62 @@ function Log([string]$msg) {
   "$(Get-Date -Format o) $msg" | Out-File $log -Append -Encoding utf8
 }
 
+function Repair-Shortcuts {
+  # Old shortcuts may point at the exe with no arguments (or stale ones).
+  # The shell is the default launch now, but repair every رؤيا أكاديمي
+  # shortcut to launch it explicitly so no entry point can strand the
+  # user in the bare editor section again. Also ensure a Start Menu
+  # shortcut exists.
+  if (-not $ExePath -or -not (Test-Path $ExePath)) {
+    $candidate = Get-ChildItem $InstallDir -File -Filter *.exe -ErrorAction SilentlyContinue |
+      Where-Object { $_.Name -notlike 'unins*' } | Sort-Object Length -Descending | Select-Object -First 1
+    if ($candidate) { $script:ExePath = $candidate.FullName }
+  }
+  if (-not $ExePath -or -not (Test-Path $ExePath)) { Log 'Shortcut repair skipped: exe not found'; return }
+  $shell = New-Object -ComObject WScript.Shell
+  $roots = @(
+    [Environment]::GetFolderPath('Desktop'),
+    [Environment]::GetFolderPath('CommonDesktopDirectory'),
+    (Join-Path ([Environment]::GetFolderPath('Programs')) ''),
+    (Join-Path ([Environment]::GetFolderPath('CommonPrograms')) '')
+  ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique
+  $script:repaired = 0
+  $script:foundStartMenu = $false
+  foreach ($root in $roots) {
+    Get-ChildItem $root -Recurse -File -Filter *.lnk -ErrorAction SilentlyContinue | ForEach-Object {
+      try {
+        $lnk = $shell.CreateShortcut($_.FullName)
+        $target = [string]$lnk.TargetPath
+        if (-not $target) { return }
+        $isOurs = $target.Equals($ExePath, [StringComparison]::OrdinalIgnoreCase) -or
+          ($target.StartsWith($InstallDir, [StringComparison]::OrdinalIgnoreCase) -and $target -like '*.exe')
+        if (-not $isOurs) { return }
+        if ($_.FullName -like '*Programs*') { $script:foundStartMenu = $true }
+        if ($lnk.Arguments -ne '--ruya-shell' -or $lnk.WorkingDirectory -ne $InstallDir) {
+          $lnk.Arguments = '--ruya-shell'
+          $lnk.WorkingDirectory = $InstallDir
+          $lnk.Save()
+          $script:repaired++
+          Log "Repaired shortcut: $($_.FullName)"
+        }
+      } catch { Log "Shortcut repair failed for $($_.FullName): $($_.Exception.Message)" }
+    }
+  }
+  if (-not $script:foundStartMenu) {
+    try {
+      $programs = [Environment]::GetFolderPath('Programs')
+      $lnkPath = Join-Path $programs 'رؤيا أكاديمي.lnk'
+      $lnk = $shell.CreateShortcut($lnkPath)
+      $lnk.TargetPath = $ExePath
+      $lnk.Arguments = '--ruya-shell'
+      $lnk.WorkingDirectory = $InstallDir
+      $lnk.Save()
+      Log "Created Start Menu shortcut: $lnkPath"
+    } catch { Log "Start Menu shortcut creation failed: $($_.Exception.Message)" }
+  }
+  Log "Shortcut repair done: $script:repaired repaired."
+}
+
 try {
   # Wait for the app process (and any sibling processes from the install
   # dir) to exit so files are not locked. Cap at 24h for "apply on close".
@@ -59,6 +115,8 @@ try {
     if ($proc.ExitCode -ne 0) { throw "Installer exit code $($proc.ExitCode)" }
     Log 'Full installer finished.'
   }
+
+  Repair-Shortcuts
 
   if ($Relaunch -and $ExePath -and (Test-Path $ExePath)) {
     Start-Process -FilePath $ExePath -ArgumentList '--ruya-shell'
