@@ -1,0 +1,58 @@
+name: Helper Probe (apply-update.ps1 exact args)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 54dbeb3e103f822e49a8a739fc3c500449c0b4ef
+          sparse-checkout: build/ruya-shell
+      - name: Probe helper with exact updater args
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $helper = "$PWD\build\ruya-shell\apply-update.ps1"
+          Write-Host "Helper: $helper"
+          $bytes = [IO.File]::ReadAllBytes($helper)
+          Write-Host "First bytes: $($bytes[0..2] -join ',') length $($bytes.Length)"
+          # Dummy staging delta
+          $stage = "$PWD\probe-stage"
+          New-Item -ItemType Directory -Force "$stage\files" | Out-Null
+          '{"fromCommit":"aaa","toCommit":"bbb","files":[],"deletions":[]}' | Set-Content "$stage\delta.json" -Encoding UTF8
+          $install = "$PWD\probe-install"
+          New-Item -ItemType Directory -Force $install | Out-Null
+          # A live process to wait on, like the running app
+          $sleeper = Start-Process powershell.exe -ArgumentList @('-NoProfile','-Command','Start-Sleep -Seconds 20') -PassThru
+          Write-Host "Sleeper PID $($sleeper.Id)"
+          $args = @('-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',$helper,
+            '-Mode','delta','-StagingDir',$stage,'-InstallDir',$install,
+            '-ExePath',"$install\Ruya Academy.exe",'-WaitPid',"$($sleeper.Id)",'-Relaunch')
+          Write-Host "Args: $($args -join ' ')"
+          $proc = Start-Process powershell.exe -ArgumentList $args -PassThru -RedirectStandardOutput probe-out.txt -RedirectStandardError probe-err.txt
+          Start-Sleep -Seconds 3
+          $alive = Get-Process -Id $proc.Id -ErrorAction SilentlyContinue
+          Write-Host "Helper alive after 3s (sleeper still running): $([bool]$alive)"
+          if (-not $alive) { Write-Host "Helper exit code: $($proc.ExitCode)" }
+          Write-Host '--- stdout ---'; Get-Content probe-out.txt -ErrorAction SilentlyContinue | Write-Host
+          Write-Host '--- stderr ---'; Get-Content probe-err.txt -ErrorAction SilentlyContinue | Write-Host
+          $log = Join-Path $env:LOCALAPPDATA 'RuyaAcademy\updates\apply-update.log'
+          Write-Host "--- apply log exists: $(Test-Path $log) ---"
+          if (Test-Path $log) { Get-Content $log | Write-Host }
+          # Also parse-check the script under powershell.exe 5.1
+          Write-Host '--- parse check 5.1 ---'
+          & powershell.exe -NoProfile -Command "[void][System.Management.Automation.PSParser]::Tokenize((Get-Content -Raw '$helper'), [ref]`$null); Write-Host 'parse ok'"
+          Write-Host "parse exit: $LASTEXITCODE"
+          # Get-Process Path access under EAP Stop, like the wait loop
+          Write-Host '--- sibling scan probe ---'
+          & powershell.exe -NoProfile -Command "`$ErrorActionPreference='Stop'; try { `$s = Get-Process | Where-Object { `$_.Path -and `$_.Path.StartsWith('C:\RuyaUpdaterE2E') }; Write-Host \"scan ok: `$(@(`$s).Count)\" } catch { Write-Host \"scan FAILED: `$(`$_.Exception.Message)\" }"
+          Write-Host "scan exit: $LASTEXITCODE"
+          if ($alive) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+          Stop-Process -Id $sleeper.Id -Force -ErrorAction SilentlyContinue
