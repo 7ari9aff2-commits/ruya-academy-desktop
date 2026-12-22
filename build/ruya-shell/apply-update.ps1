@@ -91,6 +91,7 @@ function Repair-Shortcuts {
 }
 
 try {
+  Log "Helper started: mode=$Mode waitPid=$WaitPid relaunch=$Relaunch staging=$StagingDir"
   # Wait for the app process (and any sibling processes from the install
   # dir) to exit so files are not locked. Cap at 24h for "apply on close".
   $deadline = (Get-Date).AddHours(24)

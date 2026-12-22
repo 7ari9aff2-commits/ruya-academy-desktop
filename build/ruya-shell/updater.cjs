@@ -328,27 +328,27 @@ function lastApplyResult() {
   try { return JSON.parse(fs.readFileSync(resultFile(), "utf8")); } catch { return null; }
 }
 
-function launchHelper(relaunch) {
+// Launch the apply helper OUTSIDE this process tree. Proven in CI
+// (runs 51187138618/51190667991): a directly spawned helper dies with
+// the app on quit (job-object kill, ~270ms), so the staged delta was
+// never applied and no log was written. Creating the process through
+// WMI (Win32_Process.Create) parents it to the WMI service, outside
+// the app's job, so it survives quit, waits, applies and relaunches.
+// Falls back to a direct detached spawn if WMI is unavailable.
+function quoteArg(value) {
+  return `"${String(value).replace(/"/g, '\\"')}"`;
+}
+async function launchHelper(relaunch) {
   const helper = path.join(__dirname, "apply-update.ps1");
   const exe = mainExe();
   const args = [
-    "-NoProfile",
-    "-ExecutionPolicy",
-    "Bypass",
-    "-WindowStyle",
-    "Hidden",
-    "-File",
-    helper,
-    "-Mode",
-    pending.mode,
-    "-StagingDir",
-    pending.stagingDir,
-    "-InstallDir",
-    installDir(),
-    "-ExePath",
-    exe || "",
-    "-WaitPid",
-    String(process.pid),
+    "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
+    "-File", helper,
+    "-Mode", pending.mode,
+    "-StagingDir", pending.stagingDir,
+    "-InstallDir", installDir(),
+    "-ExePath", exe || "",
+    "-WaitPid", String(process.pid),
   ];
   if (pending.installer) args.push("-Installer", pending.installer);
   if (relaunch) args.push("-Relaunch");
@@ -357,21 +357,44 @@ function launchHelper(relaunch) {
     notify("رؤيا أكاديمي", "تعذر تطبيق التحديث: ملف التطبيق المساعد مفقود.");
     return false;
   }
-  const child = spawn("powershell.exe", args, { detached: true, stdio: "ignore", windowsHide: true });
-  // Helper failures must be visible, never silent: if it dies while we
-  // are still running (it normally waits for us to exit), surface it.
-  child.on("error", (err) => {
+  const commandLine = `powershell.exe ${args.map(quoteArg).join(" ")}`;
+  try {
+    const psQuote = (v) => `'${String(v).replace(/'/g, "''")}'`;
+    const script =
+      `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create ` +
+      `-Arguments @{ CommandLine = ${psQuote(commandLine)} }; ` +
+      `if ($r.ReturnValue -ne 0) { throw "Win32_Process.Create failed: $($r.ReturnValue)" }; ` +
+      `Write-Output $r.ProcessId`;
+    const encoded = Buffer.from(script, "utf16le").toString("base64");
+    const stdout = await new Promise((resolve, reject) => {
+      execFile("powershell.exe",
+        ["-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
+        { windowsHide: true, timeout: 30000 },
+        (err, out, stderr) => (err ? reject(new Error(stderr || err.message)) : resolve(out)));
+    });
+    const helperPid = String(stdout).trim();
+    try { deps.log && deps.log("update: helper launched via WMI pid", helperPid); } catch { /* ignore */ }
+    // Give the helper a moment to start and write its first log line
+    // before we quit; quitting instantly is what raced/killed it.
+    await new Promise((r) => setTimeout(r, 1500));
+    return true;
+  } catch (err) {
+    try { deps.log && deps.log("update: WMI helper launch failed, direct spawn fallback", err.message); } catch { /* ignore */ }
+  }
+  try {
+    const child = spawn("powershell.exe", args, { detached: true, stdio: "ignore", windowsHide: true });
+    child.on("error", (err) => {
+      setStatus(`تعذر بدء تطبيق التحديث: ${err.message}`, "error", null, pending && pending.version);
+      notify("رؤيا أكاديمي", `تعذر بدء تطبيق التحديث: ${err.message}`);
+    });
+    child.unref();
+    await new Promise((r) => setTimeout(r, 1500));
+    return true;
+  } catch (err) {
     setStatus(`تعذر بدء تطبيق التحديث: ${err.message}`, "error", null, pending && pending.version);
     notify("رؤيا أكاديمي", `تعذر بدء تطبيق التحديث: ${err.message}`);
-  });
-  child.on("exit", (code) => {
-    if (code && code !== 0 && !quittingForUpdate) {
-      setStatus(`تعذر تطبيق التحديث (رمز ${code}). التحديث ما زال جاهزًا، أعد المحاولة.`, "error", null, pending && pending.version);
-      notify("رؤيا أكاديمي", "تعذر تطبيق التحديث. افتح التطبيق لإعادة المحاولة.");
-    }
-  });
-  child.unref();
-  return true;
+    return false;
+  }
 }
 
 async function promptRestart(version) {
@@ -389,7 +412,7 @@ async function promptRestart(version) {
     // Apply when the user closes the app themselves; do not relaunch.
     // The banner stays visible (ready) and pending.json persists, so
     // the update is never lost if the app is killed instead.
-    launchHelper(false);
+    await launchHelper(false);
     setStatus(`تحديث ${version} جاهز. سيُطبق عند إغلاق التطبيق، أو أعد التشغيل الآن.`, "ready", 100, version);
   }
 }
@@ -399,7 +422,7 @@ async function restartNow() {
   if (!pending) { await checkForUpdates(true); return; }
   quittingForUpdate = true;
   setStatus(`جارٍ تطبيق تحديث ${pending.version} وإعادة التشغيل…`, "ready", 100, pending.version);
-  if (launchHelper(true)) {
+  if (await launchHelper(true)) {
     await vscode.commands.executeCommand("workbench.action.quit");
   } else {
     quittingForUpdate = false;
