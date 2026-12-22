@@ -233,6 +233,7 @@ jobs:
           $deadline = (Get-Date).AddMinutes(6)
           $productPath = Join-Path $env:INSTALL_DIR 'resources\app\product.json'
           $appliedAt = $null
+          $lastDiag = Get-Date
           while ((Get-Date) -lt $deadline) {
             try {
               $p = Get-Content $productPath -Raw | ConvertFrom-Json
@@ -240,6 +241,19 @@ jobs:
                 $appliedAt = Get-Date; break
               }
             } catch { }
+            if (((Get-Date) - $lastDiag).TotalSeconds -ge 30) {
+              $lastDiag = Get-Date
+              # Diagnose a silent helper: is the app process still alive
+              # (helper waits for it), is a sibling holding the install
+              # dir, is the helper powershell running at all?
+              $installProcs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+                $_.Path -and $_.Path.StartsWith($env:INSTALL_DIR, [StringComparison]::OrdinalIgnoreCase) })
+              Write-Host "DIAG $(Get-Date -Format o) install-dir processes: $(@($installProcs | ForEach-Object { "$($_.ProcessName)#$($_.Id)" }) -join ', ')"
+              $psProcs = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
+                Where-Object { $_.CommandLine -like '*apply-update*' })
+              Write-Host "DIAG apply-update helpers: $(@($psProcs | ForEach-Object { "#$($_.ProcessId) $($_.CommandLine)" }) -join ' | ')"
+              if (Test-Path $applyLog) { Write-Host "DIAG apply log tail:"; Get-Content $applyLog -Tail 5 | Write-Host }
+            }
             Start-Sleep -Seconds 3
           }
           if (-not $appliedAt) {
