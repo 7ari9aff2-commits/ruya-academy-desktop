@@ -744,7 +744,7 @@ function dashboardHtml(state) {
   .loginCard .primaryBtn{width:100%;height:48px;margin-top:24px}
   .loginCard .secondaryBtn{width:100%;height:48px;margin-top:12px}
   .formTheme{margin-top:28px;display:flex;justify-content:center}
-  @media(max-width:1100px){.profileEmail{display:none}.layout{grid-template-columns:220px minmax(0,1fr)}main{padding:24px 24px 40px}.rowProgress{width:120px}}
+  @media(max-width:1100px){.profileEmail{display:none}.profileCard{gap:6px}.profileCard .iconBtn{width:30px;height:30px}.layout{grid-template-columns:220px minmax(0,1fr)}main{padding:24px 24px 40px}.rowProgress{width:120px}}
   @media(max-width:900px){.authShell{grid-template-columns:1fr}.brandPanel{display:none}.formLogo{display:block}.layout{grid-template-columns:1fr}aside{position:static;height:auto}main{padding:24px 20px 40px}.rowProgress{display:none}}
   @media(prefers-reduced-motion:reduce){.caret{animation:none}.codeWindow,.bar span{transition:none}}
 </style></head>
