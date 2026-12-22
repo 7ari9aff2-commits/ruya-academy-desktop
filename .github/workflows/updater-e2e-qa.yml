@@ -250,6 +250,16 @@ jobs:
             }
             if ($seenHelper -and -not $helpersNow) {
               Write-Host "WATCH helper GONE at $(Get-Date -Format o); app processes: $(@($appNow | ForEach-Object { $_.Id }) -join ',')"
+              # Why did it die? Defender / CodeIntegrity / AppLocker events.
+              foreach ($logName in @('Microsoft-Windows-Windows Defender/Operational','Microsoft-Windows-CodeIntegrity/Operational','Microsoft-Windows-AppLocker/EXE and DLL','System','Application')) {
+                try {
+                  $events = @(Get-WinEvent -LogName $logName -MaxEvents 30 -ErrorAction Stop |
+                    Where-Object { $_.TimeCreated -gt (Get-Date).AddMinutes(-5) })
+                  foreach ($ev in $events) {
+                    Write-Host "EVENT [$logName] $($ev.TimeCreated.ToString('o')) id=$($ev.Id) level=$($ev.LevelDisplayName) $($ev.Message -replace '\s+',' ')"
+                  }
+                } catch { Write-Host "EVENT [$logName] unavailable: $($_.Exception.Message)" }
+              }
               break
             }
             if (-not $appNow -and -not $helpersNow -and ((Get-Date) - $clickAt).TotalSeconds -gt 5) {
