@@ -283,6 +283,8 @@ const ICON_PATHS = {
   play: '<path d="M8 5v14l11-7z"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>',
+  refresh: '<path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 3v5h-5"/>',
+  chev: '<path d="m14 6-6 6 6 6"/>',
 };
 const icon = (name, cls = "") =>
   `<svg class="icon ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_PATHS[name] || ""}</svg>`;
@@ -300,24 +302,25 @@ function dashboardHtml(state) {
     notifications: (dd.notifications || []).filter((n) => !n.read_at).length,
     support: (dd.tickets || []).filter((t) => t.status === "open" || t.status === "answered").length,
   };
-  const navBtn = ([id, label, ic]) => `<button data-action="nav" data-screen="${id}" class="navItem ${screen === id ? "active" : ""}" ${screen === id ? 'aria-current="page"' : ""}><span class="tile">${icon(ic)}</span><span>${label}</span>${badges[id] ? `<span class="badge">${badges[id]}</span>` : ""}</button>`;
+  const navBtn = ([id, label, ic]) => `<button data-action="nav" data-screen="${id}" class="navItem ${screen === id ? "active" : ""}" ${screen === id ? 'aria-current="page"' : ""}>${icon(ic)}<span class="navLabel">${label}</span>${badges[id] ? `<span class="badge">${badges[id]}</span>` : ""}</button>`;
   const profileName = dd.profile?.full_name || meta?.full_name || dd.user?.email || "طالب رؤيا أكاديمي";
   const themeBtn = `<button data-action="theme" class="iconBtn" aria-label="${theme === "dark" ? "الوضع النهاري" : "الوضع الليلي"}" title="${theme === "dark" ? "الوضع النهاري" : "الوضع الليلي"}">${icon(theme === "dark" ? "sun" : "moon")}</button>`;
+  const navGroup = (label, items) => `<div class="navGroup"><div class="navGroupLabel">${label}</div>${items.map(navBtn).join("")}</div>`;
   const nav = signedIn && data ? `
-    ${navCollapsed ? "" : `<nav aria-label="أقسام لوحة الطالب">${SCREENS.map(navBtn).join("")}
-      <button data-action="editor" class="navItem"><span class="tile tileCode">${icon("code")}</span><span>المحرر</span></button></nav>`}
+    ${navCollapsed ? "" : `<nav aria-label="أقسام لوحة الطالب">
+      ${navGroup("التعلّم", SCREENS.slice(0, 4))}
+      ${navGroup("حسابي", SCREENS.slice(4))}
+      <div class="navGroup"><div class="navGroupLabel">الأدوات</div>
+      <button data-action="editor" class="navItem">${icon("code")}<span class="navLabel">المحرر</span></button></div>
+    </nav>`}
     <div class="profileCard">
-      <div class="profileRow">
-        <span class="avatar" aria-hidden="true">${esc(String(profileName).trim().charAt(0) || "ر")}</span>
-        <span class="profileMeta"><span class="profileName">${esc(profileName)}</span>
-        <span class="profileEmail" dir="ltr">${esc(dd.user?.email || "")}</span></span>
-      </div>
-      <div class="profileActions">
-        <button data-action="nav" data-screen="settings" class="ghostBtn ${screen === "settings" ? "active" : ""}">${icon("settings")}<span>الإعدادات</span></button>
-        ${themeBtn}
-      </div>
-      <div class="versionRow"><span dir="ltr">${esc(deps.versionLabel || "")}</span>${updateStatus ? `<span class="updateStatus">${esc(updateStatus)}</span>` : ""}</div>
-    </div>` : "";
+      <span class="avatar" aria-hidden="true">${esc(String(profileName).trim().charAt(0) || "ر")}</span>
+      <span class="profileMeta"><span class="profileName">${esc(profileName)}</span>
+      <span class="profileEmail" dir="ltr">${esc(dd.user?.email || "")}</span></span>
+      <button data-action="nav" data-screen="settings" class="iconBtn ${screen === "settings" ? "active" : ""}" aria-label="الإعدادات" title="الإعدادات">${icon("settings")}</button>
+      ${themeBtn}
+    </div>
+    <div class="versionRow"><span dir="ltr">${esc(deps.versionLabel || "")}</span>${updateStatus ? `<span class="updateStatus">${esc(updateStatus)}</span>` : ""}</div>` : "";
   let body = "";
   if (!signedIn) {
     body = `<div class="authShell">
@@ -334,7 +337,7 @@ function dashboardHtml(state) {
       <section class="formPanel">
         <div class="loginCard">
           <div class="formLogo">${LOGO_SVG}</div>
-          <h1>تسجيل الدخول</h1>
+          <h1>تسجيل الدخول</h1><div class="loginSub">حساب الطالب في رؤيا أكاديمي</div>
           <label for="email">البريد الإلكتروني</label>
           <input id="email" type="email" dir="ltr" autocomplete="username" placeholder="name@example.com" autofocus>
           <label for="password">كلمة المرور</label>
@@ -385,38 +388,49 @@ function dashboardHtml(state) {
       const due = (d.mastery || []).filter((x) => x.next_review_at && new Date(x.next_review_at) <= new Date());
       const examDate = m.exam_date ? new Date(m.exam_date) : null;
       const examDays = examDate ? Math.ceil((examDate - new Date()) / 86400000) : null;
+      const courseRows = activeEnrollments.slice(0, 4).map((e) => {
+        const c = coursesById.get(e.course_id); if (!c) return "";
+        const cp = courseProgress(e.course_id);
+        return `<button data-action="courseDetail" data-id="${esc(e.course_id)}" class="listRow">
+          <span class="rowMain"><span class="rowTitle">${esc(c.title_ar)}</span>
+          <span class="rowMeta">${esc(c.code || "")}${cp.total ? ` · ${cp.done} من ${cp.total} درسًا` : ""}</span></span>
+          ${cp.total ? `<span class="rowProgress"><span class="bar"><span style="width:${cp.pct}%"></span></span><span class="rowPct" dir="ltr">${cp.pct}%</span></span>` : ""}
+          <span class="chev" aria-hidden="true">${icon("chev")}</span></button>`;
+      }).join("");
       body = `
-        <section class="heroCard">
-          <div class="heroOrbit" aria-hidden="true"><span class="ring r1"></span><span class="ring r2"></span><span class="dot d1"></span><span class="dot d2"></span></div>
-          <div class="heroText">
-            <div class="heroKicker"><span class="tile tileMint">${icon("play")}</span>أكمل من حيث توقفت</div>
+        <section class="continueCard">
+          <div class="continueMain">
+            <div class="kicker">${icon("play")}أكمل من حيث توقفت</div>
             ${lastCourse ? `
-            <h2 class="heroTitle">${esc(lastCourse.title_ar)}</h2>
-            ${lastLesson ? `<div class="heroLesson">${esc(lastLesson.title_ar)}</div>` : ""}
-            ${prog && prog.total ? `<div class="heroProgress"><div class="bar barHero"><span style="width:${prog.pct}%"></span></div>
-              <span>${prog.done} من ${prog.total} درسًا · ${prog.pct}٪</span></div>` : ""}
-            <button data-action="openLesson" data-slug="${esc(lastCourse.slug || "")}" data-lesson="${esc(lastLesson?.slug || "")}" class="resumeBtn">${icon("play")}<span>متابعة</span></button>`
+            <h2 class="continueTitle">${esc(lastCourse.title_ar)}</h2>
+            ${lastLesson ? `<div class="continueLesson">${esc(lastLesson.title_ar)}</div>` : ""}
+            ${prog && prog.total ? `<div class="continueProgress"><div class="bar"><span style="width:${prog.pct}%"></span></div>
+              <span class="rowMeta">${prog.done} من ${prog.total} درسًا · <span dir="ltr">${prog.pct}%</span></span></div>` : ""}
+            <button data-action="openLesson" data-slug="${esc(lastCourse.slug || "")}" data-lesson="${esc(lastLesson?.slug || "")}" class="primaryBtn inline">${icon("play")}<span>متابعة الدرس</span></button>`
             : `
-            <h2 class="heroTitle">لا مقررات بعد</h2>
-            <div class="heroLesson">مقرراتك ستظهر هنا فور تفعيلها.</div>
-            <button data-action="nav" data-screen="courses" class="resumeBtn"><span>مقرراتي</span></button>`}
+            <h2 class="continueTitle">لا مقررات بعد</h2>
+            <div class="continueLesson">مقرراتك ستظهر هنا فور تفعيلها، وستبدأ من آخر درس توقفت عنده.</div>
+            <button data-action="nav" data-screen="courses" class="primaryBtn inline"><span>عرض مقرراتي</span></button>`}
           </div>
+          <div class="continueSide" aria-hidden="true"><span class="ring r1"></span><span class="ring r2"></span><span class="dot d1"></span><span class="dot d2"></span><span class="playDisc">${icon("play")}</span></div>
         </section>
-        <div class="homeGrid">
-          <section class="card homeCard">
-            <div class="cardHead"><span class="tile">${icon("clock")}</span><h3>اليوم</h3></div>
-            <div class="homeBig">${due.length}</div>
-            <div class="muted">${due.length ? "مراجعات مستحقة" : "لا مراجعات مستحقة"}</div>
-            <button data-action="nav" data-screen="schedule" class="secondaryBtn inline">الجدول</button>
-          </section>
-          <section class="card homeCard">
-            <div class="cardHead"><span class="tile">${icon("target")}</span><h3>أقرب اختبار</h3></div>
-            ${examDate ? `<div class="homeBig">${examDays !== null && examDays >= 0 ? examDays : "—"}</div>
-            <div class="muted">${examDays !== null && examDays >= 0 ? "يومًا متبقيًا · " : ""}${esc(fmtDate(m.exam_date))}</div>`
-            : `<div class="homeBig homeBigText">غير محدد</div><div class="muted">لم يُسجَّل موعد اختبار بعد</div>`}
-            <button data-action="nav" data-screen="exams" class="secondaryBtn inline">الاختبارات</button>
-          </section>
-        </div>
+        <section class="panel">
+          <button data-action="nav" data-screen="schedule" class="listRow">
+            <span class="rowIcon">${icon("clock")}</span>
+            <span class="rowMain"><span class="rowTitle">اليوم</span>
+            <span class="rowMeta">${due.length ? `${due.length} مراجعات مستحقة` : "لا مراجعات مستحقة"}</span></span>
+            <span class="rowValue">${due.length}</span><span class="chev" aria-hidden="true">${icon("chev")}</span>
+          </button>
+          <button data-action="nav" data-screen="exams" class="listRow">
+            <span class="rowIcon">${icon("target")}</span>
+            <span class="rowMain"><span class="rowTitle">أقرب اختبار</span>
+            <span class="rowMeta">${examDate ? esc(fmtDate(m.exam_date)) : "لم يُسجَّل موعد اختبار بعد"}</span></span>
+            <span class="rowValue">${examDate && examDays !== null && examDays >= 0 ? `${examDays} يومًا` : "غير محدد"}</span><span class="chev" aria-hidden="true">${icon("chev")}</span>
+          </button>
+        </section>
+        ${courseRows ? `<section class="panelBlock"><div class="sectionHead"><h3>مقرراتي</h3>
+          <button data-action="nav" data-screen="courses" class="textBtn">عرض الكل</button></div>
+          <div class="panel">${courseRows}</div></section>` : ""}
         `;
     } else if (screen === "courses") {
       body = (d.enrollments || []).map((e) => {
@@ -557,148 +571,191 @@ function dashboardHtml(state) {
         <button data-action="refresh" class="secondaryBtn inline">تحديث</button>`;
     }
   }
-  const screenTitle = signedIn && data && screen !== "home" && screen !== "settings" && screen !== "course"
+  const screenTitle = signedIn && data && screen !== "settings" && screen !== "course"
     ? (SCREENS.find(([id]) => id === screen)?.[1] || "") : "";
+  const headerMeta = signedIn && data ? [data.data?.university?.name_ar || meta?.university || "",
+    data.data?.profile?.level ? `المستوى ${data.data.profile.level}` : (meta?.level_label || "")].filter(Boolean).join(" · ") : "";
   return `<!DOCTYPE html>
 <html lang="ar" dir="rtl" data-theme="${theme}">
 <head><meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';">
 <style>
-  :root{--green:#0B3D2E;--green2:#176B4D;--deep:#06231B;--mint:#BFE8D2;--mintSoft:#D6F0E1;--signal:#22C55E;
-    --canvas:#F6F7F2;--surface:#FFFFFF;--ink:#12211B;--muted:#52665C;--line:#DCE8E1;--field:#FFFFFF;--fieldLine:#7A8B81;
-    --sidebar:#0B3D2E;--sidebarInk:#EDF6F0;--sidebarMuted:#A9C6B6;--primary:#0B3D2E;--primaryInk:#FFFFFF;--focus:#176B4D;
-    --shadow:0 1px 2px rgb(6 35 27/.06),0 12px 32px rgb(6 35 27/.08)}
-  html[data-theme="dark"]{--canvas:#07150F;--surface:#0E2A20;--ink:#EDF6F0;--muted:#A9C6B6;--line:#1E4A3A;--field:#0A2118;--fieldLine:#4E7A66;
-    --sidebar:#06231B;--primary:#BFE8D2;--primaryInk:#06231B;--focus:#BFE8D2;--shadow:0 1px 2px rgb(0 0 0/.3),0 12px 32px rgb(0 0 0/.35)}
+  /* Design system — measured from Linear/Vercel/Stripe/Notion product UI,
+     Arabic-adjusted (see research spec 2026-12-22): 4px spacing base,
+     hairline borders over shadows, accent <=10%, type 26/18/16/15/13/12. */
+  :root{--green:#0B3D2E;--green2:#176B4D;--deep:#06231B;--mint:#BFE8D2;--mintTint:#E2F4E9;--signal:#1FA36B;
+    --canvas:#F7F8F5;--surface:#FFFFFF;--surface2:#EEF3EE;--ink:#102018;--muted:#5A6B5E;--line:#DCE5DC;
+    --field:#FFFFFF;--fieldLine:#C4D2C6;--primary:#0B3D2E;--primaryInk:#FFFFFF;--focus:#1FA36B;
+    --shadowFloat:0 4px 16px rgb(16 32 24/.10)}
+  html[data-theme="dark"]{--canvas:#0A120E;--surface:#111A14;--surface2:#18231B;--ink:#F2F5F2;--muted:#A7B5AA;
+    --line:rgb(255 255 255/.09);--field:#0E1711;--fieldLine:rgb(255 255 255/.16);--mintTint:rgb(110 231 168/.12);
+    --primary:#BFE8D2;--primaryInk:#06231B;--focus:#6EE7A8;--signal:#6EE7A8;--shadowFloat:0 4px 16px rgb(0 0 0/.4)}
   *{box-sizing:border-box}
-  body{font-family:"IBM Plex Sans Arabic","Segoe UI",system-ui,sans-serif;margin:0;color:var(--ink);background:var(--canvas);font-size:15px;line-height:1.7}
-  button{font:inherit;cursor:pointer}
-  :focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+  body{font-family:"IBM Plex Sans Arabic","Segoe UI",system-ui,sans-serif;margin:0;color:var(--ink);background:var(--canvas);font-size:15px;line-height:1.7;letter-spacing:0}
+  button{font:inherit;cursor:pointer;color:inherit;background:none;border:0}
+  :focus-visible{outline:2px solid var(--focus);outline-offset:2px}
   .icon{width:20px;height:20px;flex:none}
-  .logoMark{width:52px;height:52px;flex:none}
-  /* ---- signed-in layout ---- */
-  .layout{display:grid;grid-template-columns:264px minmax(0,1fr);min-height:100vh}
-  aside{background:linear-gradient(180deg,var(--green),var(--deep));color:var(--sidebarInk);padding:20px 18px;display:flex;flex-direction:column;gap:14px;position:sticky;top:0;height:100vh;overflow:auto}
-  html[data-theme="dark"] aside{background:linear-gradient(180deg,#0A2E24,var(--deep))}
-  .brandLockup{display:flex;align-items:center;gap:12px}
-  .brandName{font-size:19px;font-weight:800;line-height:1.3}
-  .brandSub{font-size:10px;letter-spacing:.22em;color:var(--mint);font-weight:700}
-  .collapseBtn{align-self:flex-start;background:rgb(255 255 255/.1);color:var(--sidebarInk);border:0;border-radius:999px;padding:4px 12px;font-size:12px}
-  nav{display:flex;flex-direction:column;gap:2px}
-  .navItem{display:flex;align-items:center;gap:11px;width:100%;text-align:right;background:transparent;border:0;color:var(--sidebarInk);padding:5px 10px;border-radius:14px;font-weight:600;font-size:14.5px}
-  .navItem:hover{background:rgb(255 255 255/.08)}
-  .navItem.active{background:var(--mint);color:var(--deep)}
-  .tile{display:inline-flex;align-items:center;justify-content:center;width:31px;height:31px;border-radius:11px;background:rgb(191 232 210/.16);color:var(--mint);flex:none}
-  .navItem.active .tile{background:var(--green);color:var(--mint)}
-  .tileCode{background:var(--mint);color:var(--deep)}
-  .tileMint{background:var(--mint);color:var(--deep)}
-  .badge{margin-inline-start:auto;background:var(--signal);color:var(--deep);border-radius:999px;padding:0 8px;font-size:11.5px;font-weight:800}
-  .profileCard{margin-top:auto;background:rgb(255 255 255/.07);border:1px solid rgb(191 232 210/.22);border-radius:18px;padding:12px}
-  .profileRow{display:flex;gap:10px;align-items:center;min-width:0}
-  .avatar{width:36px;height:36px;border-radius:50%;background:var(--mint);color:var(--deep);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:17px;flex:none}
-  .profileMeta{display:flex;flex-direction:column;min-width:0}
-  .profileName{font-weight:800;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .profileEmail{color:var(--sidebarMuted);font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:right}
-  .profileActions{display:flex;gap:8px;margin-top:9px;align-items:center}
-  .ghostBtn{display:inline-flex;align-items:center;gap:7px;background:rgb(255 255 255/.1);color:var(--sidebarInk);border:0;border-radius:999px;padding:7px 14px;font-weight:700;font-size:13px}
-  .ghostBtn .icon{width:17px;height:17px}
-  .ghostBtn.active{background:var(--mint);color:var(--deep)}
-  .iconBtn{display:inline-flex;align-items:center;justify-content:center;width:38px;height:38px;border-radius:50%;border:1px solid rgb(191 232 210/.35);background:transparent;color:var(--mint)}
-  .versionRow{display:flex;flex-direction:column;margin-top:10px;color:var(--sidebarMuted);font-size:11px}
-  main{min-width:0;padding:36px 40px 48px;max-width:1180px;width:100%;margin:0 auto}
-  .screenTitle{font-size:26px;font-weight:800;margin:0 0 18px}
-  h2{font-size:17px;margin:20px 0 10px}
+  .logoMark{width:36px;height:36px;flex:none}
+  /* ---- shell layout: 260px sidebar, 1240px content cap ---- */
+  .layout{display:grid;grid-template-columns:260px minmax(0,1fr);min-height:100vh}
+  aside{background:var(--surface);border-inline-end:1px solid var(--line);padding:16px 12px 12px;display:flex;flex-direction:column;position:sticky;top:0;height:100vh;overflow:auto}
+  .brandLockup{display:flex;align-items:center;gap:10px;padding:4px 8px 16px}
+  .brandName{font-size:16px;font-weight:700;line-height:1.35}
+  .brandSub{font-size:9.5px;letter-spacing:.18em;color:var(--muted);font-weight:600}
+  .collapseBtn{align-self:flex-start;color:var(--muted);border-radius:8px;padding:4px 8px;font-size:12px;font-weight:500;margin-bottom:8px}
+  .collapseBtn:hover{background:var(--surface2);color:var(--ink)}
+  nav{display:flex;flex-direction:column}
+  .navGroup{display:flex;flex-direction:column;gap:2px}
+  .navGroupLabel{font-size:12px;font-weight:600;color:var(--muted);padding:16px 12px 6px}
+  .navGroup:first-child .navGroupLabel{padding-top:4px}
+  .navItem{position:relative;display:flex;align-items:center;gap:12px;width:100%;height:44px;text-align:right;padding:0 12px;border-radius:10px;font-weight:500;font-size:15px;color:var(--ink);transition:background .12s ease}
+  .navItem .icon{color:var(--muted)}
+  .navItem:hover{background:var(--surface2)}
+  .navItem.active{background:var(--mintTint);color:var(--green);font-weight:600}
+  html[data-theme="dark"] .navItem.active{color:var(--mint)}
+  .navItem.active .icon{color:var(--green2)}
+  html[data-theme="dark"] .navItem.active .icon{color:var(--mint)}
+  .navItem.active::before{content:"";position:absolute;inset-inline-start:0;top:12px;bottom:12px;width:3px;border-radius:2px;background:var(--signal)}
+  .badge{margin-inline-start:auto;background:var(--green);color:#fff;border-radius:999px;min-width:20px;height:20px;padding:0 6px;font-size:12px;font-weight:600;display:inline-flex;align-items:center;justify-content:center;font-variant-numeric:tabular-nums}
+  html[data-theme="dark"] .badge{background:var(--mint);color:var(--deep)}
+  .profileCard{margin-top:auto;display:flex;align-items:center;gap:8px;padding:12px 8px 4px;border-top:1px solid var(--line)}
+  .avatar{width:34px;height:34px;border-radius:50%;background:var(--mintTint);color:var(--green);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:15px;flex:none}
+  html[data-theme="dark"] .avatar{color:var(--mint)}
+  .profileMeta{display:flex;flex-direction:column;min-width:0;flex:1}
+  .profileName{font-weight:600;font-size:14px;line-height:1.4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .profileEmail{color:var(--muted);font-size:12px;line-height:1.4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:right}
+  .iconBtn{display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;border-radius:9px;color:var(--muted);flex:none;transition:background .12s ease}
+  .iconBtn:hover{background:var(--surface2);color:var(--ink)}
+  .iconBtn.active{background:var(--mintTint);color:var(--green)}
+  .iconBtn .icon{width:19px;height:19px}
+  .profileCard .iconBtn{width:32px;height:32px}
+  .playDisc{position:absolute;inset-inline-end:64px;top:50%;transform:translateY(-50%);width:72px;height:72px;border-radius:50%;border:1px solid rgb(191 232 210/.45);background:rgb(191 232 210/.12);display:flex;align-items:center;justify-content:center;color:var(--mint)}
+  .playDisc .icon{width:28px;height:28px}
+  @media(max-width:1100px){.playDisc{display:none}}
+  .versionRow{display:flex;gap:8px;flex-wrap:wrap;padding:6px 8px 0;color:var(--muted);font-size:11.5px}
+  main{min-width:0;padding:28px 32px 48px;max-width:1240px;width:100%;margin:0 auto}
+  .pageHead{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:24px}
+  .screenTitle{font-size:26px;font-weight:700;line-height:1.4;margin:0}
+  .pageMeta{color:var(--muted);font-size:13px;margin-top:2px}
+  .ghostBtn{display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;border-radius:9px;border:1px solid var(--line);background:var(--surface);color:var(--muted)}
+  .ghostBtn:hover{color:var(--ink);background:var(--surface2)}
+  .ghostBtn .icon{width:18px;height:18px}
+  h2{font-size:18px;font-weight:600;margin:24px 0 12px}
+  h3{font-size:16px;font-weight:600;margin:0}
   /* ---- home ---- */
-  .heroCard{position:relative;overflow:hidden;border-radius:20px;padding:34px 36px;color:#EDF6F0;background:linear-gradient(135deg,var(--green2),var(--green) 55%,var(--deep));box-shadow:var(--shadow)}
-  .heroText{position:relative;z-index:1;max-width:640px}
-  .heroKicker{display:flex;align-items:center;gap:10px;color:var(--mint);font-weight:800;font-size:14px}
-  .heroTitle{font-size:32px;font-weight:800;line-height:1.35;margin:14px 0 4px}
-  .heroLesson{color:var(--mint);font-size:16px}
-  .heroProgress{display:flex;align-items:center;gap:14px;margin:20px 0 4px;font-size:13.5px;color:#D6F0E1}
-  .bar{height:8px;border-radius:999px;background:var(--line);overflow:hidden;flex:1}
-  .bar span{display:block;height:100%;background:var(--signal);border-radius:999px}
-  .barHero{background:rgb(191 232 210/.25);max-width:340px}
-  .resumeBtn{display:inline-flex;align-items:center;gap:9px;margin-top:22px;background:var(--mint);color:var(--deep);border:0;border-radius:999px;padding:12px 30px;font-weight:800;font-size:15.5px}
-  .resumeBtn:hover{background:#FFFFFF}
-  .resumeBtn .icon{width:18px;height:18px}
-  .heroOrbit,.orbit{position:absolute;inset:0;pointer-events:none}
-  .ring{position:absolute;border:1.5px solid rgb(191 232 210/.28);border-radius:50%}
-  .heroOrbit .r1{width:340px;height:340px;inset-inline-end:-110px;top:-150px}
-  .heroOrbit .r2{width:210px;height:210px;inset-inline-end:-45px;top:-85px;border-color:rgb(191 232 210/.45)}
+  .continueCard{position:relative;overflow:hidden;display:flex;border-radius:16px;background:linear-gradient(120deg,var(--green2),var(--green) 58%,var(--deep));color:#EDF6F0;margin-bottom:20px}
+  .continueMain{position:relative;z-index:1;padding:24px 28px;max-width:620px}
+  .kicker{display:flex;align-items:center;gap:8px;color:var(--mint);font-weight:600;font-size:13px}
+  .kicker .icon{width:16px;height:16px}
+  .continueTitle{font-size:22px;font-weight:700;line-height:1.45;margin:10px 0 2px}
+  .continueLesson{color:var(--mint);font-size:15px}
+  .continueProgress{display:flex;align-items:center;gap:12px;margin-top:16px;max-width:420px}
+  .continueProgress .rowMeta{color:#D6F0E1;white-space:nowrap}
+  .continueCard .primaryBtn{background:var(--mint);color:var(--deep)}
+  .continueCard .primaryBtn:hover{background:#FFFFFF}
+  .continueSide{position:absolute;inset:0;pointer-events:none}
+  .ring{position:absolute;border:1px solid rgb(191 232 210/.25);border-radius:50%}
+  .continueSide .r1{width:300px;height:300px;inset-inline-end:-90px;top:-130px}
+  .continueSide .r2{width:190px;height:190px;inset-inline-end:-30px;top:-70px;border-color:rgb(191 232 210/.4)}
   .dot{position:absolute;border-radius:50%;background:var(--mint)}
-  .heroOrbit .d1{width:10px;height:10px;inset-inline-end:88px;top:52px}
-  .heroOrbit .d2{width:6px;height:6px;inset-inline-end:160px;top:110px;background:var(--signal)}
-  .homeGrid{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-top:18px}
-  .card{background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:20px;margin:0 0 14px;box-shadow:var(--shadow)}
-  .homeCard{margin:0;padding:22px}
-  .cardHead{display:flex;align-items:center;gap:11px}
-  .cardHead .tile{background:var(--mintSoft);color:var(--green)}
-  html[data-theme="dark"] .cardHead .tile{background:rgb(191 232 210/.16);color:var(--mint)}
-  .cardHead h3{margin:0;font-size:16px;font-weight:800}
-  .homeBig{font-size:42px;font-weight:800;line-height:1.25;margin:12px 0 0;color:var(--green)}
-  html[data-theme="dark"] .homeBig{color:var(--mint)}
-  .homeBigText{font-size:26px;padding:8px 0}
-  .title{font-weight:800;font-size:16px;margin-bottom:4px}
-  .muted{color:var(--muted);font-size:13px;line-height:1.75}
-  .emptyState{background:var(--surface);border:1px dashed var(--line);border-radius:18px;padding:26px;text-align:center;font-size:14.5px}
+  .continueSide .d1{width:9px;height:9px;inset-inline-end:76px;top:44px}
+  .continueSide .d2{width:6px;height:6px;inset-inline-end:140px;top:96px;background:var(--signal)}
+  .panel{background:var(--surface);border:1px solid var(--line);border-radius:16px;overflow:hidden}
+  .panelBlock{margin-top:28px}
+  .sectionHead{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+  .textBtn{color:var(--green2);font-weight:600;font-size:13.5px;padding:4px 6px;border-radius:8px}
+  html[data-theme="dark"] .textBtn{color:var(--mint)}
+  .textBtn:hover{background:var(--surface2)}
+  .listRow{display:flex;align-items:center;gap:14px;width:100%;min-height:60px;text-align:right;padding:12px 20px;border-bottom:1px solid var(--line);transition:background .12s ease}
+  .listRow:last-child{border-bottom:0}
+  .listRow:hover{background:var(--surface2)}
+  .rowIcon{display:inline-flex;align-items:center;justify-content:center;width:40px;height:40px;border-radius:12px;background:var(--mintTint);color:var(--green);flex:none}
+  html[data-theme="dark"] .rowIcon{color:var(--mint)}
+  .rowMain{display:flex;flex-direction:column;min-width:0;flex:1}
+  .rowTitle{font-weight:600;font-size:15px;line-height:1.5}
+  .rowMeta{color:var(--muted);font-size:13px;line-height:1.6}
+  .rowValue{font-weight:700;font-size:16px;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .rowProgress{display:flex;align-items:center;gap:10px;width:180px;flex:none}
+  .rowPct{font-size:13px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .chev{color:var(--muted);flex:none;display:inline-flex}.chev .icon{width:18px;height:18px}
+  .bar{height:8px;border-radius:999px;background:var(--surface2);overflow:hidden;flex:1}
+  .bar span{display:block;height:100%;background:var(--signal);border-radius:999px;transition:width .4s ease-out}
+  .continueCard .bar{background:rgb(191 232 210/.25)}
+  .continueCard .bar span{background:var(--mint)}
+  /* ---- generic surfaces ---- */
+  .card{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:20px;margin:0 0 16px}
+  .title{font-weight:600;font-size:16px;margin-bottom:4px}
+  .muted{color:var(--muted);font-size:13px;line-height:1.7}
+  .emptyState{background:var(--surface);border:1px dashed var(--line);border-radius:16px;padding:32px 24px;text-align:center;font-size:15px;color:var(--muted)}
   .error{color:#B42318;line-height:1.8}
   html[data-theme="dark"] .error{color:#FF8A8A}
-  .stateCard{background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:28px;box-shadow:var(--shadow)}
-  .primaryBtn{display:block;width:100%;margin:16px 0 0;padding:13px 22px;border:0;border-radius:999px;background:var(--primary);color:var(--primaryInk);font-weight:800;font-size:15.5px}
+  .stateCard{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:28px}
+  .primaryBtn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:44px;padding:0 22px;border-radius:11px;background:var(--primary);color:var(--primaryInk);font-weight:600;font-size:15px;transition:background .12s ease}
   .primaryBtn:hover{background:var(--green2);color:#FFFFFF}
   html[data-theme="dark"] .primaryBtn:hover{background:#FFFFFF;color:var(--deep)}
-  .secondaryBtn{display:block;width:100%;margin:10px 0 0;padding:11px 20px;border:1.5px solid var(--line);border-radius:999px;background:var(--surface);color:var(--ink);font-weight:700}
-  .primaryBtn.inline,.secondaryBtn.inline{display:inline-block;width:auto;margin:14px 0 0 8px;padding:9px 22px;font-size:14px}
-  button.mini{display:inline-block;width:auto;padding:5px 14px;font-size:12.5px;border:1.5px solid var(--line);border-radius:999px;background:var(--surface);color:var(--ink);font-weight:700;flex:none}
+  .primaryBtn .icon{width:17px;height:17px}
+  .primaryBtn.inline{margin-top:18px}
+  .secondaryBtn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:40px;padding:0 18px;border:1px solid var(--line);border-radius:11px;background:var(--surface);color:var(--ink);font-weight:600;font-size:14px;transition:background .12s ease}
+  .secondaryBtn:hover{background:var(--surface2)}
+  .secondaryBtn.inline{margin:16px 0 0 8px}
+  button.mini{display:inline-flex;align-items:center;height:32px;padding:0 14px;font-size:13px;border:1px solid var(--line);border-radius:9px;background:var(--surface);font-weight:600;flex:none}
+  button.mini:hover{background:var(--surface2)}
   button:disabled{opacity:.5;cursor:default}
-  .row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:11px 4px;border-bottom:1px solid var(--line);font-size:14px}
-  .tabs{flex-direction:row;flex-wrap:wrap;gap:8px;margin-bottom:16px}
-  .tab{border:1.5px solid var(--line);background:var(--surface);color:var(--ink);border-radius:999px;padding:7px 18px;font-weight:700;font-size:13.5px}
-  .tab.active{background:var(--primary);color:var(--primaryInk);border-color:var(--primary)}
-  .fieldLabel{display:block;font-weight:700;font-size:13.5px;margin:16px 0 6px}
-  .textInput{display:block;width:100%;max-width:520px;padding:12px 14px;border:1.5px solid var(--fieldLine);border-radius:14px;background:var(--field);color:var(--ink);font:inherit}
-  /* ---- sign-in ---- */
-  .authShell{display:grid;grid-template-columns:1.05fr .95fr;min-height:100vh}
-  .brandPanel{position:relative;overflow:hidden;background:linear-gradient(160deg,var(--green2),var(--green) 52%,var(--deep));color:#EDF6F0;padding:44px 48px;display:flex;align-items:center}
-  .brandInner{position:relative;z-index:1;width:100%;max-width:520px;margin:0 auto}
-  .brandPanel .brandName{font-size:26px}
-  .brandPanel .logoMark{width:64px;height:64px}
-  .codeWindow{margin-top:38px;background:rgb(4 24 17/.72);border:1px solid rgb(191 232 210/.3);border-radius:18px;overflow:hidden;box-shadow:0 24px 60px rgb(0 0 0/.35);transition:transform .25s ease-out}
-  .codeBar{display:flex;align-items:center;gap:7px;padding:11px 16px;border-bottom:1px solid rgb(191 232 210/.18)}
-  .codeBar span{width:11px;height:11px;border-radius:50%;background:rgb(191 232 210/.35)}
+  .row{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:52px;padding:10px 4px;border-bottom:1px solid var(--line);font-size:15px}
+  .tabs{flex-direction:row;flex-wrap:wrap;gap:4px;margin-bottom:20px;border-bottom:1px solid var(--line);padding-bottom:0}
+  .tab{padding:9px 14px;font-weight:500;font-size:14.5px;color:var(--muted);border-bottom:2px solid transparent;margin-bottom:-1px}
+  .tab:hover{color:var(--ink)}
+  .tab.active{color:var(--green);font-weight:600;border-bottom-color:var(--signal)}
+  html[data-theme="dark"] .tab.active{color:var(--mint)}
+  .fieldLabel{display:block;font-weight:500;font-size:13px;margin:16px 0 8px}
+  .textInput{display:block;width:100%;max-width:520px;height:44px;padding:0 14px;border:1px solid var(--fieldLine);border-radius:11px;background:var(--field);color:var(--ink);font:inherit}
+  .textInput:focus{border-color:var(--focus);outline:2px solid var(--mintTint)}
+  /* ---- sign-in: centered 400px form, quiet brand panel ---- */
+  .authShell{display:grid;grid-template-columns:1fr 1fr;min-height:100vh}
+  .brandPanel{position:relative;overflow:hidden;background:linear-gradient(155deg,var(--green2),var(--green) 55%,var(--deep));color:#EDF6F0;padding:48px;display:flex;align-items:center}
+  .brandInner{position:relative;z-index:1;width:100%;max-width:480px;margin:0 auto}
+  .brandPanel .brandName{font-size:20px}
+  .brandPanel .logoMark{width:44px;height:44px}
+  .brandPanel .brandSub{color:var(--mint)}
+  .codeWindow{margin-top:36px;background:rgb(4 24 17/.66);border:1px solid rgb(191 232 210/.28);border-radius:14px;overflow:hidden;transition:transform .2s ease-out}
+  .codeBar{display:flex;align-items:center;gap:7px;padding:10px 14px;border-bottom:1px solid rgb(191 232 210/.16)}
+  .codeBar span{width:10px;height:10px;border-radius:50%;background:rgb(191 232 210/.35)}
   .codeBar span:first-child{background:var(--signal)}
   .codeBar em{margin-inline-start:auto;font-style:normal;font-family:Consolas,ui-monospace,monospace;font-size:12px;color:var(--mint)}
-  .typedCode{margin:0;padding:20px 22px;min-height:196px;font-family:Consolas,"Cascadia Code",ui-monospace,monospace;font-size:14.5px;line-height:1.85;color:#D6F0E1;white-space:pre-wrap;text-align:left}
-  .caret{display:inline-block;width:8px;height:17px;background:var(--mint);vertical-align:-3px;animation:blink 1s steps(1) infinite}
+  .typedCode{margin:0;padding:18px 20px;min-height:152px;font-family:Consolas,"Cascadia Code",ui-monospace,monospace;font-size:13.5px;line-height:1.8;color:#D6F0E1;white-space:pre-wrap;text-align:left}
+  .caret{display:inline-block;width:7px;height:16px;background:var(--mint);vertical-align:-3px;animation:blink 1s steps(1) infinite}
   @keyframes blink{50%{opacity:0}}
-  .orbit .r1{width:460px;height:460px;inset-inline-end:-180px;top:-190px;animation:spin 70s linear infinite}
-  .orbit .r2{width:290px;height:290px;inset-inline-end:-95px;top:-105px;border-color:rgb(191 232 210/.45);animation:spin 46s linear infinite reverse}
-  .orbit .d1{width:12px;height:12px;inset-inline-end:120px;top:66px}
-  .orbit .d2{width:7px;height:7px;inset-inline-end:215px;top:150px;background:var(--signal)}
-  .orbit .d3{width:8px;height:8px;inset-inline-start:56px;bottom:80px;opacity:.7}
-  @keyframes spin{to{transform:rotate(360deg)}}
+  .orbit{position:absolute;inset:0;pointer-events:none}
+  .orbit .r1{width:440px;height:440px;inset-inline-end:-170px;top:-180px}
+  .orbit .r2{width:280px;height:280px;inset-inline-end:-90px;top:-100px;border-color:rgb(191 232 210/.4)}
+  .orbit .d1{width:11px;height:11px;inset-inline-end:112px;top:62px}
+  .orbit .d2{width:7px;height:7px;inset-inline-end:200px;top:140px;background:var(--signal)}
+  .orbit .d3{width:8px;height:8px;inset-inline-start:52px;bottom:76px;opacity:.7}
   .formPanel{display:flex;align-items:center;justify-content:center;padding:40px 32px;background:var(--canvas)}
   .loginCard{width:100%;max-width:400px}
-  .formLogo{display:none;margin-bottom:14px}
-  .loginCard h1{font-size:28px;font-weight:800;margin:0 0 8px}
-  .loginCard label{display:block;font-weight:700;font-size:14px;margin:20px 0 7px}
-  .loginCard input{display:block;width:100%;padding:13px 15px;border:1.5px solid var(--fieldLine);border-radius:14px;background:var(--field);color:var(--ink);font:inherit;font-size:15px;text-align:left}
+  .formLogo{display:none;margin-bottom:16px}
+  .formLogo .logoMark{width:44px;height:44px}
+  .loginCard h1{font-size:24px;font-weight:700;line-height:1.45;margin:0}
+  .loginSub{color:var(--muted);font-size:14px;margin-top:4px}
+  .loginCard label{display:block;font-weight:500;font-size:13px;margin:18px 0 8px}
+  .loginCard input{display:block;width:100%;height:48px;padding:0 14px;border:1px solid var(--fieldLine);border-radius:11px;background:var(--field);color:var(--ink);font:inherit;font-size:15px;text-align:left;transition:border-color .12s ease}
   .loginCard input::placeholder{color:var(--muted)}
-  .loginCard input:focus{border-color:var(--focus);outline:3px solid rgb(23 107 77/.28);outline-offset:0}
-  html[data-theme="dark"] .loginCard input:focus{outline-color:rgb(191 232 210/.35)}
-  .formTheme{margin-top:26px;display:flex;justify-content:center}
-  .formTheme .iconBtn{border-color:var(--line);color:var(--muted)}
-  @media(max-width:900px){.authShell{grid-template-columns:1fr}.brandPanel{display:none}.formLogo{display:block}.layout{grid-template-columns:1fr}aside{position:static;height:auto}main{padding:26px 20px 40px}.homeGrid{grid-template-columns:1fr}}
-  @media(prefers-reduced-motion:reduce){.orbit .ring,.caret{animation:none}.codeWindow{transition:none}}
+  .loginCard input:focus{border-color:var(--focus);outline:2px solid var(--mintTint);outline-offset:0}
+  .loginCard .primaryBtn{width:100%;height:48px;margin-top:24px}
+  .loginCard .secondaryBtn{width:100%;height:48px;margin-top:12px}
+  .formTheme{margin-top:28px;display:flex;justify-content:center}
+  @media(max-width:1100px){.profileEmail{display:none}.layout{grid-template-columns:220px minmax(0,1fr)}main{padding:24px 24px 40px}.rowProgress{width:120px}}
+  @media(max-width:900px){.authShell{grid-template-columns:1fr}.brandPanel{display:none}.formLogo{display:block}.layout{grid-template-columns:1fr}aside{position:static;height:auto}main{padding:24px 20px 40px}.rowProgress{display:none}}
+  @media(prefers-reduced-motion:reduce){.caret{animation:none}.codeWindow,.bar span{transition:none}}
 </style></head>
 <body>
 ${signedIn ? `<div class="layout">
 <aside>
   <div class="brandLockup">${LOGO_SVG}<div><div class="brandName">رؤيا أكاديمي</div><div class="brandSub" dir="ltr">RUYA ACADEMY</div></div></div>
-  <button data-action="toggleNav" class="collapseBtn" aria-expanded="${navCollapsed ? "false" : "true"}">${navCollapsed ? "إظهار القائمة" : "طي القائمة"}</button>
+  <button data-action="toggleNav" class="collapseBtn" aria-expanded="${navCollapsed ? "false" : "true"}">${navCollapsed ? "إظهار القائمة" : "طيّ القائمة"}</button>
   ${nav}
 </aside>
-<main>${screenTitle ? `<h2 class="screenTitle">${esc(screenTitle)}</h2>` : ""}${body}</main>
+<main>${screenTitle ? `<header class="pageHead"><div><h2 class="screenTitle">${esc(screenTitle)}</h2>${screen === "home" && headerMeta ? `<div class="pageMeta">${esc(headerMeta)}</div>` : ""}</div><button data-action="refresh" class="ghostBtn" aria-label="تحديث" title="تحديث">${icon("refresh")}</button></header>` : ""}${body}</main>
 </div>` : body}
 <script>
   const vscode = window.ruya;
