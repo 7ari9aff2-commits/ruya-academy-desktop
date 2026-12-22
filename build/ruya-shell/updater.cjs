@@ -319,7 +319,11 @@ async function checkForUpdates(manual) {
     };
     const currentTag = tagNumber(productInfo().desktopTag);
     const offeredTag = tagNumber(descriptor.desktopTag);
-    if (currentTag !== null && offeredTag !== null && offeredTag <= currentTag) {
+    // A descriptor with no desktopTag while we know our own tag means a
+    // stale/broken endpoint copy (observed live: cached manifest served
+    // the previous release with desktopTag null, and the shell staged a
+    // full downgrade). Direction cannot be proven, so never download.
+    if (currentTag !== null && (offeredTag === null || offeredTag <= currentTag)) {
       setStatus(`رؤيا أكاديمي محدّث بالفعل (${currentLabel()}).`);
       if (manual) vscode.window.showInformationMessage(`رؤيا أكاديمي محدّث بالفعل (${currentLabel()}).`);
       return;

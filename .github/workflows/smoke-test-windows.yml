@@ -196,6 +196,9 @@ jobs:
             $wshell = New-Object -ComObject WScript.Shell
             [void]$wshell.AppActivate($alive.Id)
             Start-Sleep -Seconds 1
+            # Dismiss any update dialog so it cannot swallow the paste.
+            [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+            Start-Sleep -Milliseconds 600
             Set-Clipboard -Value $env:QA_TEST_EMAIL
             [System.Windows.Forms.SendKeys]::SendWait('^v')
             Start-Sleep -Milliseconds 400
