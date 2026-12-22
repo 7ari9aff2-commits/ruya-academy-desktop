@@ -29,6 +29,10 @@ on:
         description: "Max minutes to wait for download + restart dialog"
         required: false
         default: "12"
+      restart_mode:
+        description: "now = click restart-now; later = click later, then close the app (user flow)"
+        required: false
+        default: "now"
 
 permissions:
   contents: read
@@ -41,6 +45,7 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       BASE_TAG: ${{ inputs.base_tag }}
       WAIT_MINUTES: ${{ inputs.wait_minutes }}
+      RESTART_MODE: ${{ inputs.restart_mode }}
       INSTALL_DIR: C:\RuyaUpdaterE2E
     steps:
       - name: Preflight live endpoint descriptor for base commit
@@ -118,7 +123,7 @@ jobs:
           function Get-AppPids {
             @(Get-Process -Name $env:EXE_NAME -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
           }
-          function Find-RestartButton {
+          function Find-DialogButton([string]$Pattern) {
             $pids = Get-AppPids
             if (-not $pids) { return $null }
             $root = [System.Windows.Automation.AutomationElement]::RootElement
@@ -133,7 +138,7 @@ jobs:
               if ($pids -notcontains $owner) { continue }
               foreach ($b in $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)) {
                 try { $name = $b.Current.Name } catch { continue }
-                if ($name -like '*إعادة التشغيل الآن*') { return $b }
+                if ($name -like $Pattern) { return $b }
               }
             }
             return $null
@@ -193,7 +198,8 @@ jobs:
               }
               if (-not $readyAt -and $raw -match 'جاهز') { $readyAt = Get-Date; Write-Host "Updater ready logged at $($readyAt.ToString('o'))" }
             }
-            $button = Find-RestartButton
+            $buttonPattern = if ($env:RESTART_MODE -eq 'later') { '*لاحقًا*' } else { '*إعادة التشغيل الآن*' }
+            $button = Find-DialogButton $buttonPattern
             if ($button) { break }
             if (((Get-Date) - $lastShot).TotalSeconds -ge 60) {
               Save-Shot '02-waiting-for-dialog.png'
@@ -257,6 +263,21 @@ jobs:
           if (Test-Path $updatesDir) {
             Get-ChildItem $updatesDir -Recurse -File | Select-Object -First 20 FullName,Length | Format-Table -AutoSize | Out-String | Write-Host
           } else { Write-Host "WATCH updates dir missing: $updatesDir" }
+          if ($env:RESTART_MODE -eq 'later') {
+            # User flow: chose "later", helper waits in background; user
+            # then closes the app. Helper must survive the close, apply,
+            # and the next manual launch opens the updated dashboard.
+            Start-Sleep -Seconds 5
+            $helpersNow = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
+              Where-Object { $_.CommandLine -like '*apply-update*' })
+            Write-Host "LATER helper waiting before close: $(@($helpersNow | ForEach-Object { $_.ProcessId }) -join ',')"
+            Save-Shot '02b-later-helper-waiting.png'
+            $appProcs = @(Get-Process -Name $env:EXE_NAME -ErrorAction SilentlyContinue)
+            foreach ($ap in $appProcs) { if ($ap.MainWindowHandle -ne 0) { $ap.CloseMainWindow() | Out-Null; Write-Host "Closed main window of PID $($ap.Id)" } }
+            Start-Sleep -Seconds 3
+            $still = @(Get-Process -Name $env:EXE_NAME -ErrorAction SilentlyContinue)
+            if ($still) { Write-Host "App still running after CloseMainWindow: $(@($still | ForEach-Object { $_.Id }) -join ','); stopping"; $still | Stop-Process -Force }
+          }
           # Helper must apply the staged delta and relaunch the app.
           $deadline = (Get-Date).AddMinutes(6)
           $productPath = Join-Path $env:INSTALL_DIR 'resources\app\product.json'
@@ -291,6 +312,11 @@ jobs:
             throw "product.json did not reach $env:TARGET_TAG within 6 minutes of clicking restart"
           }
           Write-Host "Delta applied: product.json = $env:TARGET_TAG after $([math]::Round(($appliedAt-$clickAt).TotalSeconds))s"
+          if ($env:RESTART_MODE -eq 'later') {
+            Start-Sleep -Seconds 3
+            $relaunch = Start-Process -FilePath $env:MAIN_EXE -PassThru
+            Write-Host "Manually relaunched updated app PID $($relaunch.Id)"
+          }
           # Relaunched app must open the (guest) dashboard by itself.
           $deadline = (Get-Date).AddMinutes(3)
           $newTitle = ''
