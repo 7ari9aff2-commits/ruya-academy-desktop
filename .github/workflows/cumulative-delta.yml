@@ -97,7 +97,7 @@ jobs:
           $current = Get-TreeManifest $targetDir
           $targetManifest = Get-Content target-release\update-manifest.json -Raw | ConvertFrom-Json
           $targetFiles = (Get-Content target-release\files-manifest.json -Raw | ConvertFrom-Json).files
-          Write-Host "Target tree: $($current.Count) files (manifest: $($targetFiles.PSObject.Properties.Count))"
+          Write-Host "Target tree: $($current.Count) files (manifest: $(@($targetFiles.PSObject.Properties).Count))"
           foreach ($prop in $targetFiles.PSObject.Properties) {
             if (-not $current.Contains($prop.Name) -or $current[$prop.Name].sha256 -ne $prop.Value.sha256) {
               throw "Installed target tree mismatch vs files-manifest: $($prop.Name)"
