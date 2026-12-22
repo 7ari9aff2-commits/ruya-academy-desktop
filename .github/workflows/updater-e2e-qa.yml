@@ -1,0 +1,321 @@
+name: Updater E2E QA (real old client updates itself from live endpoint)
+
+# REAL end-to-end updater proof. Unlike update-stranding-qa.yml this
+# workflow never downloads or applies a delta itself:
+#   1. installs the BASE release (default desktop-v27, the build the user
+#      is stranded on) with a fresh profile
+#   2. launches it exactly like the user does (exe, no arguments) and
+#      screenshots the sign-in screen
+#   3. waits for the client's OWN updater to check the LIVE platform
+#      endpoint, download the cumulative delta, verify and stage it
+#   4. detects the native restart dialog via UI Automation, screenshots
+#      it, and clicks "إعادة التشغيل الآن"
+#   5. waits for the shipped apply-update helper to apply + relaunch,
+#      screenshots the updated guest dashboard, and asserts
+#      product.json tag/commit == the live descriptor target
+#   6. asserts the staged package is the delta (size == descriptor
+#      delta.size, no full installer staged, no full-fallback log line)
+# Artifacts: before/dialog/after screenshots, shell.log,
+# apply-update.log, descriptor, product.json, timing summary.
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_tag:
+        description: "Stranded base release tag to install"
+        required: false
+        default: "desktop-v27"
+      wait_minutes:
+        description: "Max minutes to wait for download + restart dialog"
+        required: false
+        default: "12"
+
+permissions:
+  contents: read
+
+jobs:
+  updater-e2e:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      BASE_TAG: ${{ inputs.base_tag }}
+      WAIT_MINUTES: ${{ inputs.wait_minutes }}
+      INSTALL_DIR: C:\RuyaUpdaterE2E
+    steps:
+      - name: Preflight live endpoint descriptor for base commit
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force base-release, qa-artifacts | Out-Null
+          gh release download $env:BASE_TAG --repo $env:GITHUB_REPOSITORY --dir base-release --clobber `
+            --pattern 'Ruya-Academy-Setup-x64.exe' --pattern 'update-manifest.json'
+          if ($LASTEXITCODE -ne 0) { throw "Base release download failed $LASTEXITCODE" }
+          $baseManifest = Get-Content base-release\update-manifest.json -Raw | ConvertFrom-Json
+          $baseCommit = $baseManifest.commit
+          Write-Host "Base $env:BASE_TAG commit $baseCommit"
+          # Preflight ONLY (the client re-does this itself): the live
+          # endpoint must offer this exact base a cumulative delta.
+          $uri = "https://ruya-academy.vercel.app/api/desktop/update/delta/win32-x64/stable/$baseCommit"
+          $resp = Invoke-RestMethod -Uri $uri -TimeoutSec 30
+          if (-not $resp) { throw "Live endpoint returned no descriptor for $env:BASE_TAG (204)" }
+          $resp | ConvertTo-Json -Depth 6 | Set-Content qa-artifacts\descriptor.json -Encoding UTF8
+          Write-Host "Live descriptor: tag $($resp.desktopTag) commit $($resp.commit)"
+          if (-not $resp.delta) { throw "Live endpoint serves delta:null for $env:BASE_TAG - client would download the FULL installer" }
+          if ($resp.delta.fromCommit -ne $baseCommit) { throw "Descriptor delta.fromCommit $($resp.delta.fromCommit) != base commit $baseCommit" }
+          if ($resp.desktopTag -eq $env:BASE_TAG) { throw "Descriptor target equals base tag; nothing to update to" }
+          Write-Host "Delta offered: $($resp.delta.url) size $($resp.delta.size)"
+          "BASE_COMMIT=$baseCommit" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "TARGET_TAG=$($resp.desktopTag)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "TARGET_COMMIT=$($resp.commit)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "DELTA_SIZE=$($resp.delta.size)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          @("- Base: ``$env:BASE_TAG`` (``$baseCommit``)",
+            "- Live endpoint target: ``$($resp.desktopTag)`` (``$($resp.commit)``)",
+            "- Live endpoint delta for base: **$($resp.delta.size) bytes** fromCommit matches base") |
+            Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: Install base release (fresh profile)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Test-Path $env:INSTALL_DIR) { Remove-Item $env:INSTALL_DIR -Recurse -Force }
+          # Fresh profile: no session, no staged updates, no shell log.
+          foreach ($p in @((Join-Path $env:APPDATA 'Ruya Academy Shell'),
+                           (Join-Path $env:APPDATA 'Ruya Academy'),
+                           (Join-Path $env:LOCALAPPDATA 'RuyaAcademy'))) {
+            if (Test-Path $p) { Remove-Item $p -Recurse -Force }
+          }
+          $proc = Start-Process -FilePath "$PWD\base-release\Ruya-Academy-Setup-x64.exe" `
+            -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',"/DIR=$env:INSTALL_DIR") -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "Base installer failed $($proc.ExitCode)" }
+          $exe = Get-ChildItem $env:INSTALL_DIR -File -Filter *.exe |
+            Where-Object { $_.Name -notlike 'unins*' } | Sort-Object Length -Descending | Select-Object -First 1
+          "MAIN_EXE=$($exe.FullName)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "EXE_NAME=$($exe.BaseName)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          $product = Get-Content (Join-Path $env:INSTALL_DIR 'resources\app\product.json') -Raw | ConvertFrom-Json
+          Write-Host "Installed: tag $($product.ruyaDesktopTag) commit $($product.commit) exe $($exe.FullName)"
+          if ($product.ruyaDesktopTag -ne $env:BASE_TAG) { throw "Installed tag $($product.ruyaDesktopTag) != $env:BASE_TAG" }
+          if ($product.commit -ne $env:BASE_COMMIT) { throw 'Installed commit != base manifest commit' }
+
+      - name: REAL updater end-to-end (launch, wait, click restart, relaunch)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # The client must use its shipped live endpoint, never a mock.
+          Remove-Item Env:RUYA_UPDATE_ENDPOINT -ErrorAction SilentlyContinue
+          if ($env:RUYA_UPDATE_ENDPOINT) { throw 'RUYA_UPDATE_ENDPOINT is set; refusing mock endpoint' }
+          Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+          Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+          function Save-Shot([string]$Name) {
+            $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $bounds.Width,$bounds.Height
+            $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+            $gfx.CopyFromScreen($bounds.Location,[System.Drawing.Point]::Empty,$bounds.Size)
+            $bmp.Save("$PWD\qa-artifacts\$Name",[System.Drawing.Imaging.ImageFormat]::Png)
+            $gfx.Dispose(); $bmp.Dispose()
+            Write-Host "Screenshot $Name : $((Get-Item "$PWD\qa-artifacts\$Name").Length) bytes"
+          }
+          function Get-AppPids {
+            @(Get-Process -Name $env:EXE_NAME -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+          }
+          function Find-RestartButton {
+            $pids = Get-AppPids
+            if (-not $pids) { return $null }
+            $root = [System.Windows.Automation.AutomationElement]::RootElement
+            $winCond = New-Object System.Windows.Automation.PropertyCondition(
+              [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+              [System.Windows.Automation.ControlType]::Window)
+            $btnCond = New-Object System.Windows.Automation.PropertyCondition(
+              [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+              [System.Windows.Automation.ControlType]::Button)
+            foreach ($w in $root.FindAll([System.Windows.Automation.TreeScope]::Children, $winCond)) {
+              try { $owner = $w.Current.ProcessId } catch { continue }
+              if ($pids -notcontains $owner) { continue }
+              foreach ($b in $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)) {
+                try { $name = $b.Current.Name } catch { continue }
+                if ($name -like '*إعادة التشغيل الآن*') { return $b }
+              }
+            }
+            return $null
+          }
+          function Dump-AppWindows {
+            $pids = Get-AppPids
+            $root = [System.Windows.Automation.AutomationElement]::RootElement
+            $winCond = New-Object System.Windows.Automation.PropertyCondition(
+              [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+              [System.Windows.Automation.ControlType]::Window)
+            foreach ($w in $root.FindAll([System.Windows.Automation.TreeScope]::Children, $winCond)) {
+              try { $owner = $w.Current.ProcessId; $wname = $w.Current.Name } catch { continue }
+              if ($pids -notcontains $owner) { continue }
+              Write-Host "UIA window pid=$owner name=[$wname]"
+              $all = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                [System.Windows.Automation.Condition]::TrueCondition)
+              $shown = 0
+              foreach ($el in $all) {
+                try { $n = $el.Current.Name; $ct = $el.Current.ControlType.ProgrammaticName } catch { continue }
+                if ($n -and $shown -lt 60) { Write-Host "  UIA $ct [$n]"; $shown++ }
+              }
+            }
+          }
+          $shellLog = Join-Path $env:APPDATA 'Ruya Academy Shell\shell.log'
+          $applyLog = Join-Path $env:LOCALAPPDATA 'RuyaAcademy\updates\apply-update.log'
+          $t0 = Get-Date
+          $proc = Start-Process -FilePath $env:MAIN_EXE -PassThru
+          Write-Host "Launched $env:BASE_TAG (no arguments) PID $($proc.Id) at $($t0.ToString('o'))"
+          # Wait for the shell window, then screenshot the sign-in screen
+          # before the update dialog can appear.
+          $deadline = (Get-Date).AddSeconds(90)
+          $title = ''
+          while ((Get-Date) -lt $deadline) {
+            $alive = Get-Process -Id $proc.Id -ErrorAction SilentlyContinue
+            if (-not $alive) { throw "$env:BASE_TAG shell exited during startup" }
+            $title = $alive.MainWindowTitle
+            if ($title) { break }
+            Start-Sleep -Seconds 2
+          }
+          Write-Host "Shell window title: [$title]"
+          Start-Sleep -Seconds 6
+          Save-Shot '01-before-signin.png'
+          # Wait for the client's own updater: check -> delta download ->
+          # hash verify -> stage -> native restart dialog.
+          $waitSec = [int]$env:WAIT_MINUTES * 60
+          $deadline = (Get-Date).AddSeconds($waitSec)
+          $seenLogLen = 0
+          $button = $null
+          $readyAt = $null
+          $lastShot = Get-Date
+          while ((Get-Date) -lt $deadline) {
+            if (Test-Path $shellLog) {
+              $raw = Get-Content $shellLog -Raw -Encoding UTF8
+              if ($raw.Length -gt $seenLogLen) {
+                Write-Host ($raw.Substring($seenLogLen).TrimEnd())
+                $seenLogLen = $raw.Length
+              }
+              if (-not $readyAt -and $raw -match 'جاهز') { $readyAt = Get-Date; Write-Host "Updater ready logged at $($readyAt.ToString('o'))" }
+            }
+            $button = Find-RestartButton
+            if ($button) { break }
+            if (((Get-Date) - $lastShot).TotalSeconds -ge 60) {
+              Save-Shot '02-waiting-for-dialog.png'
+              $lastShot = Get-Date
+            }
+            Start-Sleep -Seconds 5
+          }
+          if (-not $button) {
+            Save-Shot '02-dialog-not-found.png'
+            Dump-AppWindows
+            if (Test-Path $shellLog) { Get-Content $shellLog -Tail 40 | Write-Host }
+            throw "Restart dialog button not found within $($env:WAIT_MINUTES) minutes (readyAt=$readyAt). See shell.log artifact."
+          }
+          $dialogAt = Get-Date
+          Write-Host "Restart dialog found after $([math]::Round(($dialogAt-$t0).TotalSeconds))s; button name=[$($button.Current.Name)]"
+          Save-Shot '02-restart-dialog.png'
+          # Click "restart now" via UIA Invoke; fall back to a real mouse
+          # click on the button's bounding rectangle.
+          try {
+            $pattern = $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+            $pattern.Invoke()
+            Write-Host 'Clicked restart via UIA InvokePattern'
+          } catch {
+            Write-Warning "UIA Invoke failed ($($_.Exception.Message)); mouse-click fallback"
+            $rect = $button.Current.BoundingRectangle
+            $cx = [int]($rect.X + $rect.Width / 2); $cy = [int]($rect.Y + $rect.Height / 2)
+            Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f,uint x,uint y,uint d,System.IntPtr e);' -Name NativeMouse -Namespace RuyaQa
+            [RuyaQa.NativeMouse]::SetCursorPos($cx, $cy) | Out-Null
+            Start-Sleep -Milliseconds 400
+            [RuyaQa.NativeMouse]::mouse_event(0x0002,0,0,0,[System.IntPtr]::Zero)
+            Start-Sleep -Milliseconds 150
+            [RuyaQa.NativeMouse]::mouse_event(0x0004,0,0,0,[System.IntPtr]::Zero)
+            Write-Host "Mouse-clicked restart at $cx,$cy"
+          }
+          $clickAt = Get-Date
+          # Helper must apply the staged delta and relaunch the app.
+          $deadline = (Get-Date).AddMinutes(6)
+          $productPath = Join-Path $env:INSTALL_DIR 'resources\app\product.json'
+          $appliedAt = $null
+          while ((Get-Date) -lt $deadline) {
+            try {
+              $p = Get-Content $productPath -Raw | ConvertFrom-Json
+              if ($p.ruyaDesktopTag -eq $env:TARGET_TAG -and $p.commit -eq $env:TARGET_COMMIT) {
+                $appliedAt = Get-Date; break
+              }
+            } catch { }
+            Start-Sleep -Seconds 3
+          }
+          if (-not $appliedAt) {
+            Save-Shot '03-apply-timeout.png'
+            if (Test-Path $applyLog) { Get-Content $applyLog -Tail 40 | Write-Host }
+            if (Test-Path $shellLog) { Get-Content $shellLog -Tail 40 | Write-Host }
+            throw "product.json did not reach $env:TARGET_TAG within 6 minutes of clicking restart"
+          }
+          Write-Host "Delta applied: product.json = $env:TARGET_TAG after $([math]::Round(($appliedAt-$clickAt).TotalSeconds))s"
+          # Relaunched app must open the (guest) dashboard by itself.
+          $deadline = (Get-Date).AddMinutes(3)
+          $newTitle = ''
+          while ((Get-Date) -lt $deadline) {
+            $procs = @(Get-Process -Name $env:EXE_NAME -ErrorAction SilentlyContinue)
+            $procs | ForEach-Object { if ($_.MainWindowTitle) { $newTitle = $_.MainWindowTitle } }
+            if ($newTitle -eq 'رؤيا أكاديمي') { break }
+            Start-Sleep -Seconds 3
+          }
+          Write-Host "Relaunched window title: [$newTitle]"
+          Start-Sleep -Seconds 20
+          Save-Shot '03-after-guest-home.png'
+          $aliveAfter = @(Get-Process -Name $env:EXE_NAME -ErrorAction SilentlyContinue)
+          if (-not $aliveAfter) { throw 'Updated app is not running after relaunch' }
+          if ($newTitle -ne 'رؤيا أكاديمي') { throw "Relaunched shell window not found; title=[$newTitle]" }
+          # Assertions: delta (not full), logs, final version.
+          $stageDir = Join-Path $env:LOCALAPPDATA "RuyaAcademy\updates\$env:TARGET_COMMIT"
+          $deltaZip = Join-Path $stageDir 'delta.zip'
+          if (-not (Test-Path $deltaZip)) { throw "Staged delta.zip missing: $deltaZip" }
+          $zipSize = (Get-Item $deltaZip).Length
+          Write-Host "Staged delta.zip: $zipSize bytes (descriptor $($env:DELTA_SIZE))"
+          if ([long]$zipSize -ne [long]$env:DELTA_SIZE) { throw "Staged delta size $zipSize != descriptor delta size $($env:DELTA_SIZE)" }
+          if (Test-Path (Join-Path $stageDir 'Ruya-Academy-Setup-x64.exe')) {
+            throw 'Full installer was staged - client fell back to full download'
+          }
+          $log = Get-Content $shellLog -Raw -Encoding UTF8
+          if ($log -match 'تعذر تنزيل التحديث الجزئي') { throw 'shell.log shows delta failure / full fallback' }
+          if ($log -match 'النسخة الكاملة') { throw 'shell.log shows full-installer download' }
+          if ($log -notmatch [regex]::Escape($env:TARGET_TAG)) { throw "shell.log never mentions $env:TARGET_TAG" }
+          if (-not (Test-Path $applyLog)) { throw 'apply-update.log missing' }
+          $alog = Get-Content $applyLog -Raw -Encoding UTF8
+          Write-Host $alog
+          if ($alog -notmatch 'Delta applied') { throw 'apply-update.log has no "Delta applied"' }
+          if ($alog -match 'FAILED') { throw 'apply-update.log contains FAILED' }
+          $final = Get-Content $productPath -Raw | ConvertFrom-Json
+          if ($final.ruyaDesktopTag -ne $env:TARGET_TAG) { throw "Final tag $($final.ruyaDesktopTag) != $env:TARGET_TAG" }
+          $totalSec = [math]::Round(((Get-Date) - $t0).TotalSeconds)
+          $dialogSec = [math]::Round(($dialogAt - $t0).TotalSeconds)
+          @("base=$env:BASE_TAG target=$env:TARGET_TAG",
+            "launch_to_restart_dialog_seconds=$dialogSec",
+            "click_to_applied_seconds=$([math]::Round(($appliedAt-$clickAt).TotalSeconds))",
+            "total_seconds=$totalSec",
+            "staged_delta_bytes=$zipSize") | Set-Content qa-artifacts\qa-summary.txt -Encoding UTF8
+          @("- REAL updater E2E ``$env:BASE_TAG`` -> ``$env:TARGET_TAG``: **PASS** (no manual delta apply)",
+            "- Launch to restart dialog: **${dialogSec}s**; click to applied: **$([math]::Round(($appliedAt-$clickAt).TotalSeconds))s**",
+            "- Staged package is the cumulative delta ($zipSize bytes), no full installer, no fallback log lines",
+            "- product.json after relaunch: ``$($final.ruyaDesktopTag)`` / ``$($final.commit)``") |
+            Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          $aliveAfter | Stop-Process -Force -ErrorAction SilentlyContinue
+
+      - name: Collect logs and product.json
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force qa-artifacts | Out-Null
+          $shellLog = Join-Path $env:APPDATA 'Ruya Academy Shell\shell.log'
+          $applyLog = Join-Path $env:LOCALAPPDATA 'RuyaAcademy\updates\apply-update.log'
+          if (Test-Path $shellLog) { Copy-Item $shellLog qa-artifacts\shell.log -Force; Get-Content $shellLog -Tail 30 | Write-Host }
+          if (Test-Path $applyLog) { Copy-Item $applyLog qa-artifacts\apply-update.log -Force; Get-Content $applyLog -Tail 30 | Write-Host }
+          $productPath = Join-Path $env:INSTALL_DIR 'resources\app\product.json'
+          if (Test-Path $productPath) { Copy-Item $productPath qa-artifacts\product.json -Force }
+          Get-ChildItem qa-artifacts | Select-Object Name,Length | Format-Table -AutoSize | Out-String | Write-Host
+
+      - name: Upload updater E2E evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: updater-e2e-qa
+          path: qa-artifacts/
+          if-no-files-found: warn
