@@ -200,7 +200,7 @@ async function stageDelta(descriptor, currentCommit) {
   const expand = path.join(dir, "expand.ps1");
   fs.writeFileSync(
     expand,
-    "param([string]$Zip,[string]$Dest)\n$ErrorActionPreference = 'Stop'\nExpand-Archive -LiteralPath $Zip -DestinationPath $Dest -Force\n",
+    "param([string]$Zip,[string]$Dest)\n$ErrorActionPreference = 'Stop'\nAdd-Type -AssemblyName System.IO.Compression.FileSystem\nNew-Item -ItemType Directory -Force $Dest | Out-Null\n[System.IO.Compression.ZipFile]::ExtractToDirectory($Zip, $Dest)\n",
   );
   await runPowerShell(expand, ["-Zip", zip, "-Dest", extractDir]);
 
