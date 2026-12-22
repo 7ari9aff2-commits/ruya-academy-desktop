@@ -188,7 +188,6 @@ async function signInEmail(emailInput, passwordInput) {
       return;
     }
     await storeSession(json);
-    vscode.window.showInformationMessage("تم تسجيل الدخول إلى رؤيا أكاديمي.");
     await refreshDashboard();
   } catch (err) {
     vscode.window.showErrorMessage(`تعذر تسجيل الدخول: ${err.message}`);
@@ -230,7 +229,6 @@ async function handleUri(uri) {
   const refresh = params.get("refresh_token");
   if (!access || !refresh) return;
   await storeSession({ access_token: access, refresh_token: refresh, expires_in: 3600 });
-  vscode.window.showInformationMessage("تم تسجيل الدخول إلى رؤيا أكاديمي.");
   deps.showDashboard();
   await refreshDashboard();
 }
@@ -580,28 +578,28 @@ function dashboardHtml(state) {
   .logoMark{width:52px;height:52px;flex:none}
   /* ---- signed-in layout ---- */
   .layout{display:grid;grid-template-columns:264px minmax(0,1fr);min-height:100vh}
-  aside{background:linear-gradient(180deg,var(--green),var(--deep));color:var(--sidebarInk);padding:26px 18px;display:flex;flex-direction:column;gap:22px;position:sticky;top:0;height:100vh;overflow:auto}
+  aside{background:linear-gradient(180deg,var(--green),var(--deep));color:var(--sidebarInk);padding:20px 18px;display:flex;flex-direction:column;gap:14px;position:sticky;top:0;height:100vh;overflow:auto}
   html[data-theme="dark"] aside{background:linear-gradient(180deg,#0A2E24,var(--deep))}
   .brandLockup{display:flex;align-items:center;gap:12px}
   .brandName{font-size:19px;font-weight:800;line-height:1.3}
   .brandSub{font-size:10px;letter-spacing:.22em;color:var(--mint);font-weight:700}
   .collapseBtn{align-self:flex-start;background:rgb(255 255 255/.1);color:var(--sidebarInk);border:0;border-radius:999px;padding:4px 12px;font-size:12px}
-  nav{display:flex;flex-direction:column;gap:4px}
-  .navItem{display:flex;align-items:center;gap:11px;width:100%;text-align:right;background:transparent;border:0;color:var(--sidebarInk);padding:8px 10px;border-radius:14px;font-weight:600;font-size:14.5px}
+  nav{display:flex;flex-direction:column;gap:2px}
+  .navItem{display:flex;align-items:center;gap:11px;width:100%;text-align:right;background:transparent;border:0;color:var(--sidebarInk);padding:5px 10px;border-radius:14px;font-weight:600;font-size:14.5px}
   .navItem:hover{background:rgb(255 255 255/.08)}
   .navItem.active{background:var(--mint);color:var(--deep)}
-  .tile{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:11px;background:rgb(191 232 210/.16);color:var(--mint);flex:none}
+  .tile{display:inline-flex;align-items:center;justify-content:center;width:31px;height:31px;border-radius:11px;background:rgb(191 232 210/.16);color:var(--mint);flex:none}
   .navItem.active .tile{background:var(--green);color:var(--mint)}
   .tileCode{background:var(--mint);color:var(--deep)}
   .tileMint{background:var(--mint);color:var(--deep)}
   .badge{margin-inline-start:auto;background:var(--signal);color:var(--deep);border-radius:999px;padding:0 8px;font-size:11.5px;font-weight:800}
-  .profileCard{margin-top:auto;background:rgb(255 255 255/.07);border:1px solid rgb(191 232 210/.22);border-radius:18px;padding:14px}
+  .profileCard{margin-top:auto;background:rgb(255 255 255/.07);border:1px solid rgb(191 232 210/.22);border-radius:18px;padding:12px}
   .profileRow{display:flex;gap:10px;align-items:center;min-width:0}
-  .avatar{width:40px;height:40px;border-radius:50%;background:var(--mint);color:var(--deep);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:17px;flex:none}
+  .avatar{width:36px;height:36px;border-radius:50%;background:var(--mint);color:var(--deep);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:17px;flex:none}
   .profileMeta{display:flex;flex-direction:column;min-width:0}
   .profileName{font-weight:800;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .profileEmail{color:var(--sidebarMuted);font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:right}
-  .profileActions{display:flex;gap:8px;margin-top:12px;align-items:center}
+  .profileActions{display:flex;gap:8px;margin-top:9px;align-items:center}
   .ghostBtn{display:inline-flex;align-items:center;gap:7px;background:rgb(255 255 255/.1);color:var(--sidebarInk);border:0;border-radius:999px;padding:7px 14px;font-weight:700;font-size:13px}
   .ghostBtn .icon{width:17px;height:17px}
   .ghostBtn.active{background:var(--mint);color:var(--deep)}
