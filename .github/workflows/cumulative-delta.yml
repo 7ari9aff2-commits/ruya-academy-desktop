@@ -61,7 +61,7 @@ jobs:
           Write-Host "Target release: $targetTag"
           "TARGET_TAG=$targetTag" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
           New-Item -ItemType Directory -Force target-release | Out-Null
-          gh release download $targetTag --dir target-release --clobber `
+          gh release download $targetTag --repo $env:GITHUB_REPOSITORY --dir target-release --clobber `
             --pattern 'Ruya-Academy-Setup-x64.exe' --pattern 'update-manifest.json' --pattern 'files-manifest.json'
           if ($LASTEXITCODE -ne 0) { throw "Target download failed $LASTEXITCODE" }
           $manifest = Get-Content target-release\update-manifest.json -Raw | ConvertFrom-Json
@@ -114,7 +114,7 @@ jobs:
             if ($baseTag -eq $env:TARGET_TAG) { Write-Host "Skipping base == target: $baseTag"; continue }
             $baseDir = "base-$baseTag"
             New-Item -ItemType Directory -Force $baseDir | Out-Null
-            gh release download $baseTag --dir $baseDir --clobber `
+            gh release download $baseTag --repo $env:GITHUB_REPOSITORY --dir $baseDir --clobber `
               --pattern 'update-manifest.json' --pattern 'files-manifest.json'
             if ($LASTEXITCODE -ne 0) { throw "Base $baseTag manifest download failed $LASTEXITCODE" }
             $baseManifest = Get-Content "$baseDir\update-manifest.json" -Raw | ConvertFrom-Json
@@ -199,9 +199,9 @@ jobs:
           $assets = @(Get-ChildItem -File -Filter 'Ruya-Academy-Delta-from-*-win32-x64.zip' | ForEach-Object { $_.FullName })
           $assets += "$PWD\update-manifest.json"
           Write-Host "Uploading to $($env:TARGET_TAG): $($assets -join ', ')"
-          gh release upload $env:TARGET_TAG @assets --clobber
+          gh release upload $env:TARGET_TAG --repo $env:GITHUB_REPOSITORY @assets --clobber
           if ($LASTEXITCODE -ne 0) { throw "gh release upload failed $LASTEXITCODE" }
-          gh release view $env:TARGET_TAG
+          gh release view $env:TARGET_TAG --repo $env:GITHUB_REPOSITORY
 
       - name: Test apply cumulative delta onto fresh base install, verify tree, screenshot shell
         shell: pwsh
@@ -214,12 +214,12 @@ jobs:
             $m = Get-Content update-manifest.json -Raw | ConvertFrom-Json
             $entry = @($m.deltas) | Where-Object { $_.fromTag -eq $baseTag } | Select-Object -First 1
             if (-not $entry) { throw "No delta for test base $baseTag" }
-            gh release download $env:TARGET_TAG --dir . --clobber --pattern $entry.file
+            gh release download $env:TARGET_TAG --repo $env:GITHUB_REPOSITORY --dir . --clobber --pattern $entry.file
             $zipName = $entry.file
           }
           Write-Host "Test-applying $zipName onto fresh $baseTag install"
           New-Item -ItemType Directory -Force test-base-release | Out-Null
-          gh release download $baseTag --dir test-base-release --clobber --pattern 'Ruya-Academy-Setup-x64.exe'
+          gh release download $baseTag --repo $env:GITHUB_REPOSITORY --dir test-base-release --clobber --pattern 'Ruya-Academy-Setup-x64.exe'
           if ($LASTEXITCODE -ne 0) { throw "Test base installer download failed $LASTEXITCODE" }
           $installDir = 'C:\RuyaCumulativeTest'
           if (Test-Path $installDir) { Remove-Item $installDir -Recurse -Force }
