@@ -1,0 +1,310 @@
+name: Cumulative Delta (single jump to latest)
+
+# Generates cumulative delta packages from pinned base releases (default
+# desktop-v15 + desktop-v18) DIRECTLY to the target/latest release, so a
+# client far behind downloads ONE ~41 MB delta instead of chaining
+# v15->v16->...->latest (or the ~216 MB full installer). The existing
+# previous-release delta asset is reused, not duplicated. The target
+# release's update-manifest.json gains a `deltas` array (one entry per base)
+# which the platform endpoint reads via DESKTOP_UPDATE_MANIFEST_URL /
+# DESKTOP_UPDATE_DELTAS. Finally the v15->latest delta is really applied
+# onto a fresh v15 install, the resulting tree is hash-verified against the
+# target files-manifest, and the shell dashboard is launched + screenshotted.
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_tags:
+        description: "Comma-separated base release tags"
+        required: false
+        default: "desktop-v15,desktop-v18"
+      target_tag:
+        description: "Target release tag (empty = latest desktop-v*)"
+        required: false
+        default: ""
+      test_base_tag:
+        description: "Base tag to test-apply onto a fresh install"
+        required: false
+        default: "desktop-v15"
+      publish:
+        description: "Upload cumulative deltas + patched update-manifest.json to the target release"
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  cumulative:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BASE_TAGS: ${{ inputs.base_tags }}
+      TARGET_TAG_INPUT: ${{ inputs.target_tag }}
+      TEST_BASE_TAG: ${{ inputs.test_base_tag }}
+      PUBLISH: ${{ inputs.publish }}
+    steps:
+      - name: Resolve target, download manifests and target installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $targetTag = $env:TARGET_TAG_INPUT
+          if (-not $targetTag) {
+            $releases = gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=30" | ConvertFrom-Json
+            $target = $releases | Where-Object { $_.tag_name -like 'desktop-v*' -and -not $_.draft } |
+              Sort-Object published_at -Descending | Select-Object -First 1
+            if (-not $target) { throw 'No desktop-v* release found' }
+            $targetTag = $target.tag_name
+          }
+          Write-Host "Target release: $targetTag"
+          "TARGET_TAG=$targetTag" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          New-Item -ItemType Directory -Force target-release | Out-Null
+          gh release download $targetTag --dir target-release --clobber `
+            --pattern 'Ruya-Academy-Setup-x64.exe' --pattern 'update-manifest.json' --pattern 'files-manifest.json'
+          if ($LASTEXITCODE -ne 0) { throw "Target download failed $LASTEXITCODE" }
+          $manifest = Get-Content target-release\update-manifest.json -Raw | ConvertFrom-Json
+          Write-Host "Target commit: $($manifest.commit) version $($manifest.version)"
+          if ($manifest.delta) { Write-Host "Existing delta: from $($manifest.delta.fromCommit) size $($manifest.delta.size)" }
+
+      - name: Install target and hash its tree
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $targetDir = 'C:\RuyaTarget'
+          if (Test-Path $targetDir) { Remove-Item $targetDir -Recurse -Force }
+          $proc = Start-Process -FilePath "$PWD\target-release\Ruya-Academy-Setup-x64.exe" `
+            -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',"/DIR=$targetDir") -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "Target installer failed $($proc.ExitCode)" }
+          "TARGET_DIR=$targetDir" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          Get-ChildItem $targetDir | Select-Object Name,Length | Format-Table -AutoSize | Out-String | Write-Host
+
+      - name: Generate cumulative delta per base (reuse existing delta when base matches)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Get-TreeManifest([string]$Root) {
+            $map = [ordered]@{}
+            Get-ChildItem $Root -Recurse -File | ForEach-Object {
+              $rel = $_.FullName.Substring($Root.Length).TrimStart('\') -replace '\\','/'
+              if ($rel -match '^unins') { return }
+              $map[$rel] = [ordered]@{ sha256 = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(); size = $_.Length }
+            }
+            return $map
+          }
+          $targetDir = $env:TARGET_DIR
+          $current = Get-TreeManifest $targetDir
+          $targetManifest = Get-Content target-release\update-manifest.json -Raw | ConvertFrom-Json
+          $targetFiles = (Get-Content target-release\files-manifest.json -Raw | ConvertFrom-Json).files
+          Write-Host "Target tree: $($current.Count) files (manifest: $($targetFiles.PSObject.Properties.Count))"
+          foreach ($prop in $targetFiles.PSObject.Properties) {
+            if (-not $current.Contains($prop.Name) -or $current[$prop.Name].sha256 -ne $prop.Value.sha256) {
+              throw "Installed target tree mismatch vs files-manifest: $($prop.Name)"
+            }
+          }
+          Write-Host 'Installed target tree matches files-manifest.json exactly'
+
+          $baseTags = $env:BASE_TAGS -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }
+          $deltas = @()
+          $summary = @('## Cumulative single deltas to ' + $env:TARGET_TAG, '',
+            "| Base | From commit | Changed | Deletions | Delta size | Asset |",
+            "|---|---|---|---|---|---|")
+          foreach ($baseTag in $baseTags) {
+            if ($baseTag -eq $env:TARGET_TAG) { Write-Host "Skipping base == target: $baseTag"; continue }
+            $baseDir = "base-$baseTag"
+            New-Item -ItemType Directory -Force $baseDir | Out-Null
+            gh release download $baseTag --dir $baseDir --clobber `
+              --pattern 'update-manifest.json' --pattern 'files-manifest.json'
+            if ($LASTEXITCODE -ne 0) { throw "Base $baseTag manifest download failed $LASTEXITCODE" }
+            $baseManifest = Get-Content "$baseDir\update-manifest.json" -Raw | ConvertFrom-Json
+            $baseCommit = $baseManifest.commit
+            if ($baseCommit -eq $targetManifest.commit) { Write-Host "Skipping $baseTag (same commit as target)"; continue }
+
+            # Existing previous-release delta already covers this base: reuse it.
+            if ($targetManifest.delta -and $targetManifest.delta.fromCommit -eq $baseCommit) {
+              Write-Host "Base $baseTag already covered by existing delta asset; reusing"
+              $deltas += [ordered]@{
+                file = $targetManifest.delta.file; url = $targetManifest.delta.url
+                sha256 = $targetManifest.delta.sha256; fromCommit = $baseCommit
+                fromTag = $baseTag; size = [long]$targetManifest.delta.size
+              }
+              $summary += "| $baseTag | ``$($baseCommit.Substring(0,8))`` | (existing) | (existing) | **$([math]::Round($targetManifest.delta.size/1MB,2)) MB** | $($targetManifest.delta.file) (reused) |"
+              continue
+            }
+
+            $baseFiles = (Get-Content "$baseDir\files-manifest.json" -Raw | ConvertFrom-Json).files
+            $base = [ordered]@{}
+            foreach ($prop in $baseFiles.PSObject.Properties) { $base[$prop.Name] = $prop.Value }
+            $changed = @()
+            foreach ($rel in $current.Keys) {
+              if (-not $base.Contains($rel) -or $base[$rel].sha256 -ne $current[$rel].sha256) { $changed += $rel }
+            }
+            $deletions = @($base.Keys | Where-Object { -not $current.Contains($_) })
+            Write-Host "Cumulative $baseTag ($baseCommit) -> $($env:TARGET_TAG): $($changed.Count) changed/new, $($deletions.Count) deletions"
+
+            $stage = Join-Path $PWD "delta-stage-$baseTag"
+            if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+            New-Item -ItemType Directory -Force (Join-Path $stage 'files') | Out-Null
+            $fileEntries = @()
+            foreach ($rel in $changed) {
+              $src = Join-Path $targetDir ($rel -replace '/','\')
+              $dst = Join-Path (Join-Path $stage 'files') ($rel -replace '/','\')
+              New-Item -ItemType Directory -Force (Split-Path $dst -Parent) | Out-Null
+              Copy-Item -LiteralPath $src -Destination $dst -Force
+              $fileEntries += [ordered]@{ path = $rel; sha256 = $current[$rel].sha256; size = $current[$rel].size }
+            }
+            [ordered]@{
+              fromCommit = $baseCommit; toCommit = $targetManifest.commit
+              fromTag = $baseTag; toTag = $env:TARGET_TAG; version = $targetManifest.version
+              files = $fileEntries; deletions = $deletions
+            } | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $stage 'delta.json') -Encoding UTF8
+            $zipName = "Ruya-Academy-Delta-from-$baseTag-win32-x64.zip"
+            if (Test-Path $zipName) { Remove-Item $zipName -Force }
+            Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zipName -CompressionLevel Optimal
+            $zip = Get-Item $zipName
+            $zipSha = (Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLower()
+            Write-Host "Cumulative delta $zipName : $($zip.Length) bytes sha256=$zipSha"
+            $deltas += [ordered]@{
+              file = $zipName
+              url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$($env:TARGET_TAG)/$zipName"
+              sha256 = $zipSha; fromCommit = $baseCommit; fromTag = $baseTag; size = [long]$zip.Length
+            }
+            $summary += "| $baseTag | ``$($baseCommit.Substring(0,8))`` | $($changed.Count) | $($deletions.Count) | **$([math]::Round($zip.Length/1MB,2)) MB** ($($zip.Length) bytes) | $zipName |"
+          }
+          if (-not $deltas) { throw 'No cumulative deltas generated' }
+          # Keep any pre-existing deltas entries for bases not regenerated.
+          if ($targetManifest.deltas) {
+            foreach ($old in @($targetManifest.deltas)) {
+              if (-not ($deltas | Where-Object { $_.fromCommit -eq $old.fromCommit })) { $deltas += $old }
+            }
+          }
+          $patched = [ordered]@{}
+          foreach ($prop in $targetManifest.PSObject.Properties) {
+            if ($prop.Name -ne 'deltas') { $patched[$prop.Name] = $prop.Value }
+          }
+          $patched['deltas'] = $deltas
+          $patched | ConvertTo-Json -Depth 6 | Set-Content update-manifest.json -Encoding UTF8
+          Get-Content update-manifest.json | Write-Host
+          $fullSize = (Get-Item target-release\Ruya-Academy-Setup-x64.exe).Length
+          $summary += ''
+          $summary += "Full installer: **$([math]::Round($fullSize/1MB,2)) MB** ($fullSize bytes). One cumulative delta replaces the whole chain."
+          $summary | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: Publish cumulative deltas + patched manifest to target release
+        if: env.PUBLISH == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $assets = @(Get-ChildItem -File -Filter 'Ruya-Academy-Delta-from-*-win32-x64.zip' | ForEach-Object { $_.FullName })
+          $assets += "$PWD\update-manifest.json"
+          Write-Host "Uploading to $($env:TARGET_TAG): $($assets -join ', ')"
+          gh release upload $env:TARGET_TAG @assets --clobber
+          if ($LASTEXITCODE -ne 0) { throw "gh release upload failed $LASTEXITCODE" }
+          gh release view $env:TARGET_TAG
+
+      - name: Test apply cumulative delta onto fresh base install, verify tree, screenshot shell
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $baseTag = $env:TEST_BASE_TAG
+          $zipName = "Ruya-Academy-Delta-from-$baseTag-win32-x64.zip"
+          if (-not (Test-Path $zipName)) {
+            # Base covered by the existing delta asset: fetch that instead.
+            $m = Get-Content update-manifest.json -Raw | ConvertFrom-Json
+            $entry = @($m.deltas) | Where-Object { $_.fromTag -eq $baseTag } | Select-Object -First 1
+            if (-not $entry) { throw "No delta for test base $baseTag" }
+            gh release download $env:TARGET_TAG --dir . --clobber --pattern $entry.file
+            $zipName = $entry.file
+          }
+          Write-Host "Test-applying $zipName onto fresh $baseTag install"
+          New-Item -ItemType Directory -Force test-base-release | Out-Null
+          gh release download $baseTag --dir test-base-release --clobber --pattern 'Ruya-Academy-Setup-x64.exe'
+          if ($LASTEXITCODE -ne 0) { throw "Test base installer download failed $LASTEXITCODE" }
+          $installDir = 'C:\RuyaCumulativeTest'
+          if (Test-Path $installDir) { Remove-Item $installDir -Recurse -Force }
+          $proc = Start-Process -FilePath "$PWD\test-base-release\Ruya-Academy-Setup-x64.exe" `
+            -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',"/DIR=$installDir") -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "Base installer failed $($proc.ExitCode)" }
+          $productBefore = Get-Content (Join-Path $installDir 'resources\app\product.json') -Raw | ConvertFrom-Json
+          Write-Host "Before: commit $($productBefore.commit)"
+
+          $stage = Join-Path $PWD 'test-delta-extracted'
+          if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+          Expand-Archive -LiteralPath $zipName -DestinationPath $stage -Force
+          $meta = Get-Content (Join-Path $stage 'delta.json') -Raw | ConvertFrom-Json
+          Write-Host "Delta $($meta.fromCommit) -> $($meta.toCommit): $(@($meta.files).Count) files, $(@($meta.deletions).Count) deletions"
+          if ($meta.fromCommit -ne $productBefore.commit) { throw 'Delta base commit != installed base commit' }
+
+          # Apply with the helper shipped in the BASE install (what a real
+          # client runs), falling back to the target shell helper.
+          $helpers = @(
+            (Join-Path $installDir 'resources\app\extensions\ruya-updater\apply-update.ps1'),
+            (Join-Path $installDir 'resources\app\out\ruya-shell\apply-update.ps1'),
+            (Join-Path $env:TARGET_DIR 'resources\app\out\ruya-shell\apply-update.ps1')
+          )
+          $helper = $helpers | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $helper) { throw 'apply-update.ps1 not found in base or target install' }
+          Write-Host "Apply helper: $helper"
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $helper -Mode delta -StagingDir $stage -InstallDir $installDir
+          if ($LASTEXITCODE -ne 0) { throw "Delta apply failed $LASTEXITCODE" }
+
+          function Get-TreeManifest([string]$Root) {
+            $map = [ordered]@{}
+            Get-ChildItem $Root -Recurse -File | ForEach-Object {
+              $rel = $_.FullName.Substring($Root.Length).TrimStart('\') -replace '\\','/'
+              if ($rel -match '^unins') { return }
+              $map[$rel] = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            }
+            return $map
+          }
+          $after = Get-TreeManifest $installDir
+          $targetFiles = (Get-Content target-release\files-manifest.json -Raw | ConvertFrom-Json).files
+          $expected = @{}
+          foreach ($prop in $targetFiles.PSObject.Properties) { $expected[$prop.Name] = $prop.Value.sha256 }
+          if ($after.Count -ne $expected.Count) { throw "Tree file count $($after.Count) != target $($expected.Count)" }
+          foreach ($rel in $expected.Keys) {
+            if (-not $after.Contains($rel) -or $after[$rel] -ne $expected[$rel]) { throw "Tree mismatch after cumulative delta: $rel" }
+          }
+          $productAfter = Get-Content (Join-Path $installDir 'resources\app\product.json') -Raw | ConvertFrom-Json
+          Write-Host "After: commit $($productAfter.commit) version $($productAfter.version)"
+          Write-Host "Cumulative apply $baseTag -> $($env:TARGET_TAG): PASS (tree hash-identical to target)"
+          "- Cumulative apply ``$baseTag`` -> ``$($env:TARGET_TAG)`` on fresh install: PASS (tree hash-identical, $($after.Count) files)" |
+            Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+          # Launch the updated shell dashboard and screenshot it.
+          $exe = Get-ChildItem $installDir -File -Filter *.exe |
+            Where-Object { $_.Name -notlike 'unins*' } | Sort-Object Length -Descending | Select-Object -First 1
+          Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+          function Save-Shot([string]$Name) {
+            $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $bounds.Width,$bounds.Height
+            $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+            $gfx.CopyFromScreen($bounds.Location,[System.Drawing.Point]::Empty,$bounds.Size)
+            $bmp.Save("$PWD\$Name",[System.Drawing.Imaging.ImageFormat]::Png)
+            $gfx.Dispose(); $bmp.Dispose()
+            Write-Host "Screenshot $Name : $((Get-Item "$PWD\$Name").Length) bytes"
+          }
+          $shell = Start-Process -FilePath $exe.FullName -ArgumentList @('--ruya-shell') -PassThru
+          Write-Host "Shell PID $($shell.Id), waiting 25s..."
+          Start-Sleep -Seconds 25
+          $alive = Get-Process -Id $shell.Id -ErrorAction SilentlyContinue
+          if (-not $alive) { throw 'Updated shell exited within 25s' }
+          Write-Host "Shell window title: [$($alive.MainWindowTitle)]"
+          if ($alive.MainWindowTitle -eq 'Error' -or -not $alive.MainWindowTitle) { throw "Shell window failed: [$($alive.MainWindowTitle)]" }
+          Save-Shot 'ruya-cumulative-dashboard.png'
+          Get-Process -Name $exe.BaseName -ErrorAction SilentlyContinue |
+            Stop-Process -Force -ErrorAction SilentlyContinue
+          '- Updated shell dashboard launch + screenshot: PASS' |
+            Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: Upload cumulative artifacts + screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cumulative-delta
+          path: |
+            Ruya-Academy-Delta-from-*-win32-x64.zip
+            update-manifest.json
+            ruya-cumulative-dashboard.png
+          if-no-files-found: warn
