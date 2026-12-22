@@ -56,3 +56,28 @@ jobs:
           Write-Host "scan exit: $LASTEXITCODE"
           if ($alive) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
           Stop-Process -Id $sleeper.Id -Force -ErrorAction SilentlyContinue
+      - name: Probe ZipFile extraction path handling
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $root = "$PWD\zipslip"
+          New-Item -ItemType Directory -Force "$root\dest\extracted" | Out-Null
+          New-Item -ItemType Directory -Force "$root\install\resources\app\out\ruya-shell" | Out-Null
+          'ORIGINAL' | Set-Content "$root\install\resources\app\out\ruya-shell\updater.cjs"
+          $zipPath = "$root\delta.zip"
+          $zip = [System.IO.Compression.ZipFile]::Open($zipPath, 'Create')
+          $entry = $zip.CreateEntry('files/../../install/resources/app/out/ruya-shell/updater.cjs')
+          $writer = New-Object System.IO.StreamWriter($entry.Open())
+          $writer.Write('PATCHED'); $writer.Close()
+          $entry2 = $zip.CreateEntry('delta.json')
+          $writer2 = New-Object System.IO.StreamWriter($entry2.Open())
+          $writer2.Write('{}'); $writer2.Close()
+          $zip.Dispose()
+          Write-Host "Zip entries created"
+          try {
+            [System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, "$root\dest\extracted")
+            Write-Host "ExtractToDirectory: no error"
+          } catch { Write-Host "ExtractToDirectory ERROR: $($_.Exception.Message)" }
+          Write-Host "Install updater.cjs now: $(Get-Content "$root\install\resources\app\out\ruya-shell\updater.cjs" -Raw)"
+          Get-ChildItem $root -Recurse -File | ForEach-Object { Write-Host "FILE $($_.FullName) $($_.Length)" }
