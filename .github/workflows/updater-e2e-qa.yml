@@ -229,6 +229,34 @@ jobs:
             Write-Host "Mouse-clicked restart at $cx,$cy"
           }
           $clickAt = Get-Date
+          # Birth/death watch: does the apply helper process ever appear,
+          # and does it die when the app exits (job-object kill) or never
+          # spawn at all? Poll fast for the first 25s after the click.
+          $watchEnd = (Get-Date).AddSeconds(25)
+          $seenHelper = $false
+          while ((Get-Date) -lt $watchEnd) {
+            $helpersNow = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
+              Where-Object { $_.CommandLine -like '*apply-update*' })
+            $appNow = @(Get-Process -Name $env:EXE_NAME -ErrorAction SilentlyContinue)
+            if ($helpersNow -and -not $seenHelper) {
+              $seenHelper = $true
+              Write-Host "WATCH helper appeared: $(@($helpersNow | ForEach-Object { "#$($_.ProcessId) parent=$($_.ParentProcessId) $($_.CommandLine)" }) -join ' | ')"
+            }
+            if ($seenHelper -and -not $helpersNow) {
+              Write-Host "WATCH helper GONE at $(Get-Date -Format o); app processes: $(@($appNow | ForEach-Object { $_.Id }) -join ',')"
+              break
+            }
+            if (-not $appNow -and -not $helpersNow -and ((Get-Date) - $clickAt).TotalSeconds -gt 5) {
+              Write-Host "WATCH app exited and NO helper ever appeared (seenHelper=$seenHelper)"
+              break
+            }
+            Start-Sleep -Milliseconds 250
+          }
+          Write-Host "WATCH done seenHelper=$seenHelper"
+          $updatesDir = Join-Path $env:LOCALAPPDATA 'RuyaAcademy\updates'
+          if (Test-Path $updatesDir) {
+            Get-ChildItem $updatesDir -Recurse -File | Select-Object -First 20 FullName,Length | Format-Table -AutoSize | Out-String | Write-Host
+          } else { Write-Host "WATCH updates dir missing: $updatesDir" }
           # Helper must apply the staged delta and relaunch the app.
           $deadline = (Get-Date).AddMinutes(6)
           $productPath = Join-Path $env:INSTALL_DIR 'resources\app\product.json'
