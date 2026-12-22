@@ -21,14 +21,22 @@ const vscode = {
 
 const PLATFORM = "win32-x64";
 const QUALITY = "stable";
-let pending = null; // { mode, stagingDir, version }
+let pending = null; // { mode, stagingDir, version, targetCommit, fromCommit, installer? }
 let checking = false;
 let statusText = "";
+let statusState = { text: "", phase: "idle", progress: null, version: null, pending: false };
+let retryTimer = null;
+let retryCount = 0;
+let quittingForUpdate = false;
 
-function setStatus(text) {
+// Structured status: the shell renders this as a banner on EVERY screen
+// (sign-in, guest/home, settings, editor chrome), not only in settings.
+// phase: idle|checking|available|downloading|staging|ready|error|uptodate
+function setStatus(text, phase = "idle", progress = null, version = null) {
   statusText = text;
-  try { deps.onStatus && deps.onStatus(text); } catch { /* ignore */ }
-  try { deps.log && deps.log("update:", text); } catch { /* ignore */ }
+  statusState = { text, phase, progress, version, pending: Boolean(pending) };
+  try { deps.onStatus && deps.onStatus({ ...statusState }); } catch { /* ignore */ }
+  try { deps.log && deps.log("update:", `[${phase}]`, text); } catch { /* ignore */ }
 }
 function notify(title, body) {
   try { deps.notify && deps.notify(title, body); } catch { /* ignore */ }
@@ -84,12 +92,33 @@ function stagingRoot() {
 
 function sha256File(file) {
   return new Promise((resolve, reject) => {
+    // ROOT CAUSE of every stranded delta (proven in CI run 51180071001):
+    // Electron patches fs so any path ending in .asar is a virtual
+    // directory; hashing the staged node_modules.asar threw EISDIR,
+    // the delta was abandoned, and the full fallback then died on
+    // EPERM deleting the staging dir. process.noAsar makes fs treat
+    // .asar as the plain file it is on disk.
+    const prevNoAsar = process.noAsar;
+    process.noAsar = true;
+    const done = (fn, value) => { process.noAsar = prevNoAsar; fn(value); };
     const hash = crypto.createHash("sha256");
-    const stream = fs.createReadStream(file);
+    let stream;
+    try { stream = fs.createReadStream(file); } catch (err) { return done(reject, err); }
     stream.on("data", (d) => hash.update(d));
-    stream.on("end", () => resolve(hash.digest("hex")));
-    stream.on("error", reject);
+    stream.on("end", () => done(resolve, hash.digest("hex")));
+    stream.on("error", (err) => done(reject, err));
   });
+}
+
+// Removing a staging tree can hit EPERM/EBUSY on Windows (Defender or
+// a just-exited PowerShell still holding extracted .node files).
+// Retry, and never let cleanup of an old attempt kill the update.
+function removeDir(dir) {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
+  } catch (err) {
+    try { deps.log && deps.log("update: staging cleanup deferred", dir, err.message); } catch { /* ignore */ }
+  }
 }
 
 // https everywhere; plain http only for a loopback endpoint override
@@ -102,9 +131,13 @@ function transportFor(url) {
   throw new Error(`refusing update URL protocol ${parsed.protocol}`);
 }
 
+const CHECK_TIMEOUT_MS = 20000; // endpoint must answer; never hang silently
+const DOWNLOAD_STALL_MS = 90000; // no bytes for 90s = dead connection
+const EXTRACT_TIMEOUT_MS = 10 * 60 * 1000;
+
 function httpsGetJson(url, redirects = 5) {
   return new Promise((resolve, reject) => {
-    transportFor(url)
+    const req = transportFor(url)
       .get(url, { headers: { "User-Agent": "ruya-updater" } }, (res) => {
         if ([301, 302, 307, 308].includes(res.statusCode) && res.headers.location && redirects > 0) {
           res.resume();
@@ -129,12 +162,16 @@ function httpsGetJson(url, redirects = 5) {
         });
       })
       .on("error", reject);
+    // Socket inactivity timeout: a hung endpoint surfaces as a visible
+    // error + retry instead of an invisible forever-check.
+    req.setTimeout(CHECK_TIMEOUT_MS, () =>
+      req.destroy(new Error(`انتهت مهلة التحقق من التحديثات (${CHECK_TIMEOUT_MS / 1000} ثانية)`)));
   });
 }
 
 function download(url, dest, onProgress, redirects = 5) {
   return new Promise((resolve, reject) => {
-    transportFor(url)
+    const req = transportFor(url)
       .get(url, { headers: { "User-Agent": "ruya-updater" } }, (res) => {
         if ([301, 302, 307, 308].includes(res.statusCode) && res.headers.location && redirects > 0) {
           res.resume();
@@ -158,8 +195,14 @@ function download(url, dest, onProgress, redirects = 5) {
         res.pipe(out);
         out.on("finish", () => out.close(() => resolve()));
         out.on("error", reject);
+        res.on("error", reject);
       })
       .on("error", reject);
+    // Stall timeout (inactivity, resets as bytes arrive): a dead
+    // connection fails visibly and falls back / retries instead of
+    // freezing at some percent forever with no message.
+    req.setTimeout(DOWNLOAD_STALL_MS, () =>
+      req.destroy(new Error(`توقف تنزيل التحديث (${DOWNLOAD_STALL_MS / 1000} ثانية بلا بيانات)`)));
   });
 }
 
@@ -168,7 +211,7 @@ function runPowerShell(script, args) {
     execFile(
       "powershell.exe",
       ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, ...args],
-      { windowsHide: true },
+      { windowsHide: true, timeout: EXTRACT_TIMEOUT_MS, killSignal: "SIGKILL" },
       (err, stdout, stderr) => (err ? reject(new Error(stderr || err.message)) : resolve(stdout)),
     );
   });
@@ -185,13 +228,14 @@ function isSafeRelative(p) {
 
 async function stageDelta(descriptor, currentCommit) {
   const dir = path.join(stagingRoot(), descriptor.commit);
-  fs.rmSync(dir, { recursive: true, force: true });
+  removeDir(dir);
   fs.mkdirSync(dir, { recursive: true });
   const zip = path.join(dir, "delta.zip");
   await download(descriptor.delta.url, zip, (fraction, pct) => {
     setProgress(fraction);
-    setStatus(`جارٍ تنزيل تحديث ${descriptorLabel(descriptor)}… ${pct}٪`);
+    setStatus(`جارٍ تنزيل تحديث ${descriptorLabel(descriptor)}… ${pct}٪`, "downloading", pct, descriptorLabel(descriptor));
   });
+  setStatus(`جارٍ تجهيز تحديث ${descriptorLabel(descriptor)}…`, "staging", 100, descriptorLabel(descriptor));
   const zipHash = await sha256File(zip);
   if (zipHash !== descriptor.delta.sha256.toLowerCase()) {
     throw new Error("delta package hash mismatch");
@@ -218,23 +262,70 @@ async function stageDelta(descriptor, currentCommit) {
   for (const deletion of meta.deletions || []) {
     if (!isSafeRelative(deletion)) throw new Error(`unsafe deletion path: ${deletion}`);
   }
-  return { mode: "delta", stagingDir: extractDir, version: descriptorLabel(descriptor) };
+  return { mode: "delta", stagingDir: extractDir, version: descriptorLabel(descriptor),
+    targetCommit: descriptor.commit, fromCommit: currentCommit };
 }
 
 async function stageFull(descriptor) {
-  const dir = path.join(stagingRoot(), descriptor.commit);
-  fs.rmSync(dir, { recursive: true, force: true });
+  // Separate dir from the delta attempt: deleting the extracted delta
+  // tree here is what threw EPERM and killed the whole update.
+  const dir = path.join(stagingRoot(), `${descriptor.commit}-full`);
+  removeDir(dir);
   fs.mkdirSync(dir, { recursive: true });
   const installer = path.join(dir, "Ruya-Academy-Setup-x64.exe");
   await download(descriptor.full.url, installer, (fraction, pct) => {
     setProgress(fraction);
-    setStatus(`جارٍ تنزيل تحديث ${descriptorLabel(descriptor)} (النسخة الكاملة)… ${pct}٪`);
+    setStatus(`جارٍ تنزيل تحديث ${descriptorLabel(descriptor)} (النسخة الكاملة)… ${pct}٪`, "downloading", pct, descriptorLabel(descriptor));
   });
   const hash = await sha256File(installer);
   if (hash !== descriptor.full.sha256.toLowerCase()) {
     throw new Error("installer hash mismatch");
   }
-  return { mode: "full", stagingDir: dir, installer, version: descriptorLabel(descriptor) };
+  return { mode: "full", stagingDir: dir, installer, version: descriptorLabel(descriptor),
+    targetCommit: descriptor.commit, fromCommit: productInfo().commit };
+}
+
+// ---- persisted pending update ----
+// A staged update must survive the app closing/crashing before the
+// restart prompt, and a failed apply must be visible on next launch
+// instead of vanishing. pending.json lives beside the staged packages;
+// apply-update.ps1 writes apply-result.json when it finishes.
+function pendingFile() { return path.join(stagingRoot(), "pending.json"); }
+function resultFile() { return path.join(stagingRoot(), "apply-result.json"); }
+function persistPending() {
+  try {
+    fs.mkdirSync(stagingRoot(), { recursive: true });
+    if (!pending) { fs.rmSync(pendingFile(), { force: true }); return; }
+    const tmp = pendingFile() + ".tmp";
+    fs.writeFileSync(tmp, JSON.stringify({ ...pending, stagedAt: new Date().toISOString() }, null, 2));
+    fs.renameSync(tmp, pendingFile());
+  } catch (err) { try { deps.log && deps.log("update: persist pending failed", err.message); } catch { /* ignore */ } }
+}
+function clearPending() { pending = null; persistPending(); }
+function loadPersistedPending() {
+  let saved;
+  try { saved = JSON.parse(fs.readFileSync(pendingFile(), "utf8")); } catch { return null; }
+  const { commit } = productInfo();
+  // Already applied (or staged for another base): drop the record.
+  if (!saved || saved.targetCommit === commit || saved.fromCommit !== commit) {
+    try { fs.rmSync(pendingFile(), { force: true }); } catch { /* ignore */ }
+    return null;
+  }
+  const root = path.resolve(stagingRoot());
+  const stagingDir = path.resolve(String(saved.stagingDir || ""));
+  if (!stagingDir.startsWith(root + path.sep) || !fs.existsSync(stagingDir)) return null;
+  if (saved.mode === "delta") {
+    try {
+      const meta = JSON.parse(fs.readFileSync(path.join(stagingDir, "delta.json"), "utf8"));
+      if (meta.fromCommit !== commit || meta.toCommit !== saved.targetCommit) return null;
+    } catch { return null; }
+  } else if (saved.mode === "full") {
+    if (!saved.installer || !fs.existsSync(saved.installer)) return null;
+  } else return null;
+  return saved;
+}
+function lastApplyResult() {
+  try { return JSON.parse(fs.readFileSync(resultFile(), "utf8")); } catch { return null; }
 }
 
 function launchHelper(relaunch) {
@@ -261,13 +352,31 @@ function launchHelper(relaunch) {
   ];
   if (pending.installer) args.push("-Installer", pending.installer);
   if (relaunch) args.push("-Relaunch");
+  if (!fs.existsSync(helper)) {
+    setStatus("تعذر تطبيق التحديث: ملف التطبيق المساعد مفقود. أعد التحقق من التحديثات.", "error", null, pending.version);
+    notify("رؤيا أكاديمي", "تعذر تطبيق التحديث: ملف التطبيق المساعد مفقود.");
+    return false;
+  }
   const child = spawn("powershell.exe", args, { detached: true, stdio: "ignore", windowsHide: true });
+  // Helper failures must be visible, never silent: if it dies while we
+  // are still running (it normally waits for us to exit), surface it.
+  child.on("error", (err) => {
+    setStatus(`تعذر بدء تطبيق التحديث: ${err.message}`, "error", null, pending && pending.version);
+    notify("رؤيا أكاديمي", `تعذر بدء تطبيق التحديث: ${err.message}`);
+  });
+  child.on("exit", (code) => {
+    if (code && code !== 0 && !quittingForUpdate) {
+      setStatus(`تعذر تطبيق التحديث (رمز ${code}). التحديث ما زال جاهزًا، أعد المحاولة.`, "error", null, pending && pending.version);
+      notify("رؤيا أكاديمي", "تعذر تطبيق التحديث. افتح التطبيق لإعادة المحاولة.");
+    }
+  });
   child.unref();
+  return true;
 }
 
 async function promptRestart(version) {
   setProgress(-1);
-  setStatus(`تحديث ${version} جاهز. أعد التشغيل لتطبيقه.`);
+  setStatus(`تحديث ${version} جاهز. أعد التشغيل لتطبيقه.`, "ready", 100, version);
   notify("رؤيا أكاديمي", `تحديث ${version} جاهز. أعد التشغيل لتطبيقه.`);
   const choice = await vscode.window.showInformationMessage(
     `رؤيا أكاديمي ${version} جاهز. أعد التشغيل لتطبيق التحديث.`,
@@ -275,11 +384,25 @@ async function promptRestart(version) {
     "لاحقًا",
   );
   if (choice === "إعادة التشغيل الآن") {
-    launchHelper(true);
-    await vscode.commands.executeCommand("workbench.action.quit");
+    await restartNow();
   } else {
     // Apply when the user closes the app themselves; do not relaunch.
+    // The banner stays visible (ready) and pending.json persists, so
+    // the update is never lost if the app is killed instead.
     launchHelper(false);
+    setStatus(`تحديث ${version} جاهز. سيُطبق عند إغلاق التطبيق، أو أعد التشغيل الآن.`, "ready", 100, version);
+  }
+}
+
+// Banner button path: apply the staged update and relaunch, no dialog.
+async function restartNow() {
+  if (!pending) { await checkForUpdates(true); return; }
+  quittingForUpdate = true;
+  setStatus(`جارٍ تطبيق تحديث ${pending.version} وإعادة التشغيل…`, "ready", 100, pending.version);
+  if (launchHelper(true)) {
+    await vscode.commands.executeCommand("workbench.action.quit");
+  } else {
+    quittingForUpdate = false;
   }
 }
 
@@ -303,10 +426,10 @@ async function checkForUpdates(manual) {
       "endpoint",
       "https://ruya-academy.vercel.app/api/desktop/update/delta",
     );
-    setStatus("جارٍ التحقق من التحديثات…");
+    setStatus("جارٍ التحقق من التحديثات…", "checking");
     const descriptor = await httpsGetJson(`${base}/${PLATFORM}/${QUALITY}/${commit}`);
     if (!descriptor) {
-      setStatus(`رؤيا أكاديمي محدّث بالفعل (${currentLabel()}).`);
+      setStatus(`رؤيا أكاديمي محدّث بالفعل (${currentLabel()}).`, "uptodate", null, currentLabel());
       if (manual) vscode.window.showInformationMessage(`رؤيا أكاديمي محدّث بالفعل (${currentLabel()}).`);
       return;
     }
@@ -324,7 +447,7 @@ async function checkForUpdates(manual) {
     // the previous release with desktopTag null, and the shell staged a
     // full downgrade). Direction cannot be proven, so never download.
     if (currentTag !== null && (offeredTag === null || offeredTag <= currentTag)) {
-      setStatus(`رؤيا أكاديمي محدّث بالفعل (${currentLabel()}).`);
+      setStatus(`رؤيا أكاديمي محدّث بالفعل (${currentLabel()}).`, "uptodate", null, currentLabel());
       if (manual) vscode.window.showInformationMessage(`رؤيا أكاديمي محدّث بالفعل (${currentLabel()}).`);
       return;
     }
@@ -333,7 +456,7 @@ async function checkForUpdates(manual) {
       ? Math.max(1, Math.round(descriptor.delta.size / 1048576)) : null;
     setStatus(sizeMb
       ? `يتوفر تحديث ${label} (${sizeMb} ميغابايت). جارٍ التنزيل…`
-      : `يتوفر تحديث ${label}. جارٍ التنزيل…`);
+      : `يتوفر تحديث ${label}. جارٍ التنزيل…`, "available", 0, label);
     notify("رؤيا أكاديمي", `يتوفر تحديث ${label}. جارٍ تنزيله في الخلفية.`);
     setProgress(0);
     try {
@@ -341,16 +464,29 @@ async function checkForUpdates(manual) {
         ? await stageDelta(descriptor, commit)
         : await stageFull(descriptor);
     } catch (deltaError) {
+      if (!descriptor.delta) throw deltaError;
       // Delta failed: fall back to the full installer, visibly.
-      setStatus(`تعذر تنزيل التحديث الجزئي (${deltaError.message}). جارٍ تنزيل النسخة الكاملة…`);
+      setStatus(`تعذر تنزيل التحديث الجزئي (${deltaError.message}). جارٍ تنزيل النسخة الكاملة…`, "downloading", 0, label);
       pending = await stageFull(descriptor);
     }
+    retryCount = 0;
+    persistPending();
     await promptRestart(label);
   } catch (err) {
     setProgress(-1);
-    setStatus(`تعذر التحقق من التحديثات: ${err.message}`);
+    // Visible on every screen via the banner, with automatic retry:
+    // a transient network failure must not strand the client until
+    // the next 4-hour poll or a manual check the user never finds.
+    const willRetry = retryCount < 5;
+    setStatus(`تعذر التحقق من التحديثات: ${err.message}${willRetry ? " ستتم إعادة المحاولة تلقائيًا." : ""}`, "error");
     if (manual) {
       vscode.window.showErrorMessage(`تعذر التحقق من التحديثات: ${err.message}`);
+    }
+    if (willRetry && !pending) {
+      retryCount += 1;
+      clearTimeout(retryTimer);
+      retryTimer = setTimeout(() => checkForUpdates(false), 5 * 60 * 1000);
+      if (retryTimer.unref) retryTimer.unref();
     }
   } finally {
     checking = false;
@@ -358,17 +494,36 @@ async function checkForUpdates(manual) {
 }
 
 if (process.platform === "win32") {
-    // Immediate check on startup (was 30s of silence, then a silent
-    // download): a stranded/old install must surface its update as soon
-    // as the shell opens. Then re-check every 4 hours.
-    setTimeout(() => checkForUpdates(false), 1500);
+    // A previously staged update (app closed/killed before applying,
+    // or the helper failed) is restored and surfaced immediately:
+    // banner + restart prompt, no re-download. A failed apply from
+    // the last session is shown, not swallowed.
+    const restored = loadPersistedPending();
+    const result = lastApplyResult();
+    if (restored) {
+      pending = restored;
+      if (result && result.status === "failed") {
+        setStatus(`تعذر تطبيق تحديث ${restored.version} سابقًا: ${result.error || "خطأ غير معروف"}. التحديث جاهز لإعادة المحاولة.`, "error", 100, restored.version);
+      }
+      setTimeout(() => promptRestart(restored.version), 2500);
+    } else {
+      if (result && result.status === "failed") {
+        setStatus(`تعذر تطبيق التحديث السابق: ${result.error || "خطأ غير معروف"}. جارٍ إعادة التحقق…`, "error");
+      }
+      // Immediate check on startup: a stranded/old install must
+      // surface its update as soon as the shell opens.
+      setTimeout(() => checkForUpdates(false), 1500);
+    }
     setInterval(() => checkForUpdates(false), 4 * 60 * 60 * 1000);
   }
   return {
     checkForUpdates,
+    restartNow,
     currentLabel,
     getStatus: () => statusText,
+    getStatusState: () => ({ ...statusState }),
     isPending: () => Boolean(pending),
+    _test: { loadPersistedPending, persistPending, clearPending, setPending: (v) => { pending = v; } },
   };
 }
 module.exports = { init };

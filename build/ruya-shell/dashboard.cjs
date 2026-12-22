@@ -259,6 +259,27 @@ let navCollapsed = false;
 let selectedCourseId = null;
 let lastState = null;
 let updateStatus = "";
+// Structured updater state {text, phase, progress, version, pending}.
+// Rendered as a banner on EVERY screen (sign-in, guest/home, settings):
+// previously the status only re-rendered inside settings, so a stranded
+// client downloading an update showed nothing where the user actually was.
+let updateState = { text: "", phase: "idle", progress: null, version: null, pending: false };
+function updateBannerHtml(floating = false) {
+  const st = updateState;
+  const visible = st.text && ["checking", "available", "downloading", "staging", "ready", "error"].includes(st.phase);
+  if (!visible) return `<div id="updateBanner" hidden></div>`;
+  const pct = typeof st.progress === "number" ? Math.max(0, Math.min(100, Math.round(st.progress))) : null;
+  const action = st.phase === "ready"
+    ? `<button data-action="restartUpdate" class="updateBannerBtn">إعادة التشغيل الآن</button>`
+    : st.phase === "error"
+      ? `<button data-action="checkUpdates" class="updateBannerBtn">إعادة المحاولة</button>` : "";
+  return `<div id="updateBanner" class="updateBanner${floating ? " updateBannerFloating" : ""} phase-${esc(st.phase)}" role="status" aria-live="polite">
+    <span class="updateBannerIcon">${icon("refresh")}</span>
+    <span class="updateBannerMain"><strong>تحديث التطبيق${st.version ? ` <span dir="ltr">${esc(st.version)}</span>` : ""}</strong>
+    <span class="updateBannerText">${esc(st.text)}</span>
+    ${pct !== null && st.phase !== "ready" ? `<span class="updateBar" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><span style="width:${pct}%"></span></span>` : ""}
+    </span>${pct !== null && st.phase === "downloading" ? `<span class="updatePct">${pct}٪</span>` : ""}${action}</div>`;
+}
 const SCREENS = [
   ["home", "الرئيسية", "home"], ["courses", "مقرراتي", "book"], ["schedule", "الجدول", "calendar"],
   ["exams", "الاختبارات", "exam"], ["certs", "الشهادات", "award"], ["orders", "الطلبات", "receipt"],
@@ -323,7 +344,7 @@ function dashboardHtml(state) {
     <div class="versionRow"><span dir="ltr">${esc(deps.versionLabel || "")}</span>${updateStatus ? `<span class="updateStatus">${esc(updateStatus)}</span>` : ""}</div>` : "";
   let body = "";
   if (!signedIn) {
-    body = `<div class="authShell">
+    body = `${updateBannerHtml(true)}<div class="authShell">
       <section class="brandPanel" id="brandPanel" aria-hidden="true">
         <div class="orbit" id="orbit"><span class="ring r1"></span><span class="ring r2"></span><span class="dot d1"></span><span class="dot d2"></span><span class="dot d3"></span></div>
         <div class="brandInner">
@@ -651,6 +672,20 @@ function dashboardHtml(state) {
   .playDisc .icon{width:28px;height:28px}
   @media(max-width:1100px){.playDisc{display:none}}
   .versionRow{display:flex;gap:8px;flex-wrap:wrap;padding:6px 8px 0;color:var(--muted);font-size:11.5px}
+  /* ---- update banner: visible on sign-in, guest/home, settings ---- */
+  .updateBanner{display:flex;align-items:center;gap:12px;margin-bottom:16px;padding:12px 16px;border:1px solid var(--line);border-radius:14px;background:var(--mintTint);color:var(--ink)}
+  body>.updateBanner,.updateBannerFloating{position:fixed;top:16px;inset-inline:16px;z-index:60;max-width:760px;margin:0 auto;box-shadow:var(--shadowFloat);background:var(--surface)}
+  .updateBanner.phase-error{background:var(--surface);border-color:#D9A441}
+  .updateBannerIcon{display:flex;align-items:center;justify-content:center;width:38px;height:38px;border-radius:11px;background:var(--surface);color:var(--green2);flex:none}
+  html[data-theme="dark"] .updateBannerIcon{color:var(--mint)}
+  .updateBannerMain{display:flex;flex-direction:column;flex:1;min-width:0;line-height:1.55}
+  .updateBannerMain strong{font-size:14.5px}
+  .updateBannerText{font-size:13.5px;color:var(--muted)}
+  .updateBar{display:block;height:7px;margin-top:7px;border-radius:999px;background:var(--surface2);overflow:hidden}
+  .updateBar span{display:block;height:100%;background:var(--signal);border-radius:999px;transition:width .35s ease-out}
+  .updatePct{font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .updateBannerBtn{flex:none;height:38px;padding:0 16px;border-radius:10px;background:var(--primary);color:var(--primaryInk);font-weight:600}
+  .updateBannerBtn:hover{filter:brightness(1.08)}
   main{min-width:0;padding:28px 32px 48px;max-width:1240px;width:100%;margin:0 auto}
   .pageHead{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:24px}
   .screenTitle{font-size:26px;font-weight:700;line-height:1.4;margin:0}
@@ -773,7 +808,7 @@ ${signedIn ? `<div class="layout">
   <button data-action="toggleNav" class="collapseBtn" aria-expanded="${navCollapsed ? "false" : "true"}">${navCollapsed ? "إظهار القائمة" : "طيّ القائمة"}</button>
   ${nav}
 </aside>
-<main>${screenTitle ? `<header class="pageHead"><div><h2 class="screenTitle">${esc(screenTitle)}</h2>${screen === "home" && headerMeta ? `<div class="pageMeta">${esc(headerMeta)}</div>` : ""}</div><button data-action="refresh" class="ghostBtn" aria-label="تحديث" title="تحديث">${icon("refresh")}</button></header>` : ""}${body}</main>
+<main>${updateBannerHtml()}${screenTitle ? `<header class="pageHead"><div><h2 class="screenTitle">${esc(screenTitle)}</h2>${screen === "home" && headerMeta ? `<div class="pageMeta">${esc(headerMeta)}</div>` : ""}</div><button data-action="refresh" class="ghostBtn" aria-label="تحديث" title="تحديث">${icon("refresh")}</button></header>` : ""}${body}</main>
 </div>` : body}
 <script>
   const vscode = window.ruya;
@@ -977,6 +1012,7 @@ async function onMessage(message) {
       return refreshDashboard();
     case "refresh": return refreshDashboard();
     case "checkUpdates": return deps.checkForUpdates && deps.checkForUpdates();
+    case "restartUpdate": return deps.restartUpdate && deps.restartUpdate();
     case "editor": return vscode.commands.executeCommand("ruya.openEditor");
     case "newTicket": return newTicket(message.subject, message.body);
     case "settings": return openExternal("/dashboard");
@@ -998,13 +1034,24 @@ async function onMessage(message) {
 
 return {
     refresh: refreshDashboard,
-    setUpdateStatus(text) {
-      updateStatus = text || "";
-      if (lastState && currentScreen === "settings") render(lastState);
+    // Accepts the structured updater state (or a legacy string).
+    // No full re-render: main.cjs swaps #updateBanner in place via
+    // getUpdateBannerHtml(), so typed sign-in input / scroll survive
+    // progress ticks. The stored state also renders into the next
+    // full page (sign-in, guest/home, settings) automatically.
+    setUpdateStatus(state) {
+      if (typeof state === "string" || !state) {
+        updateState = { text: state || "", phase: state ? "checking" : "idle", progress: null, version: null, pending: false };
+      } else {
+        updateState = { progress: null, version: null, pending: false, ...state };
+      }
+      updateStatus = updateState.text || "";
     },
+    getUpdateBannerHtml(floating) { return updateBannerHtml(Boolean(floating)); },
+    getUpdateState() { return { ...updateState }; },
     onMessage,
     handleUri,
-    _test: { dashboardHtml },
+    _test: { dashboardHtml, updateBannerHtml, setUpdateState: (st) => { updateState = { ...updateState, ...st }; updateStatus = updateState.text || ""; } },
   };
 }
 module.exports = { init };

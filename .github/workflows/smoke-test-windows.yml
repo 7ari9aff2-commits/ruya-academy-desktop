@@ -133,12 +133,18 @@ jobs:
             if (Test-Path (Join-Path $installDir "resources\app\extensions\$ext")) { throw "Dashboard/updater must not live in editor: $ext" }
           }
           $dashboardJs = Get-Content (Join-Path $shellDir 'dashboard.cjs') -Raw -Encoding UTF8
-          foreach ($marker in @('الرئيسية','مقرراتي','الجدول','الاختبارات','الشهادات','الطلبات','الإشعارات','الدعم','الإعدادات','المحرر','تسجيل الدخول','التحديثات','التحقق من التحديثات','إصدار التطبيق','أكمل من حيث توقفت','typedCode','prefers-reduced-motion','continueCard','navGroup','listRow','authShell','الوضع الليلي')) {
+          foreach ($marker in @('الرئيسية','مقرراتي','الجدول','الاختبارات','الشهادات','الطلبات','الإشعارات','الدعم','الإعدادات','المحرر','تسجيل الدخول','التحديثات','التحقق من التحديثات','إصدار التطبيق','أكمل من حيث توقفت','typedCode','prefers-reduced-motion','continueCard','navGroup','listRow','authShell','الوضع الليلي','updateBanner','restartUpdate','تحديث التطبيق')) {
             if ($dashboardJs -notmatch [regex]::Escape($marker)) { throw "shell dashboard marker missing: $marker" }
           }
           if ($product.defaultSettings.'chat.disableAIFeatures' -ne $true) { throw 'Copilot chat not disabled by default' }
           Write-Host "product.json ruyaDesktopTag: $($product.ruyaDesktopTag)"
           if ($product.ruyaDesktopTag -notmatch '^desktop-v\d+$') { throw "ruyaDesktopTag missing/invalid: $($product.ruyaDesktopTag)" }
+          $updaterJs = Get-Content (Join-Path $shellDir 'updater.cjs') -Raw -Encoding UTF8
+          foreach ($marker in @('pending.json','apply-result.json','DOWNLOAD_STALL_MS','CHECK_TIMEOUT_MS','restartNow')) {
+            if ($updaterJs -notmatch [regex]::Escape($marker)) { throw "updater marker missing: $marker" }
+          }
+          $applyPs = Get-Content (Join-Path $shellDir 'apply-update.ps1') -Raw -Encoding UTF8
+          if ($applyPs -notmatch 'apply-result\.json') { throw 'apply-update.ps1 must write apply-result.json' }
           Write-Host 'ruya-shell verified: dashboard shell is the app, editor hosts no dashboard'
           "MAIN_EXE=$($exe.FullName)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
           @(
@@ -216,3 +222,4 @@ jobs:
             ruya-editor.png
             guest-home.png
           if-no-files-found: warn
+

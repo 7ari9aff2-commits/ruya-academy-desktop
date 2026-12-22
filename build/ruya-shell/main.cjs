@@ -147,12 +147,20 @@ button:hover{background:#EEF3EE}
 button.active{background:#E2F4E9;color:#0B3D2E;font-weight:600}
 button.active svg{color:#176B4D}
 button.active::before{content:"";position:absolute;left:0;top:12px;bottom:12px;width:3px;border-radius:2px;background:#1FA36B}
+.updateBanner{margin-top:16px;padding:12px;border:1px solid #DCE5DC;border-radius:14px;background:#E2F4E9;font-size:13px;line-height:1.6}
+.updateBanner[hidden]{display:none}
+.updateBanner strong{display:block;font-size:14px}
+.updateBannerText{color:#5A6B5E}
+.updateBar{display:block;height:7px;margin-top:7px;border-radius:999px;background:#EEF3EE;overflow:hidden}
+.updateBar span{display:block;height:100%;background:#1FA36B}
+.updateBannerBtn{width:auto;height:36px;margin-top:10px;padding:0 14px;background:#0B3D2E;color:#FFFFFF;justify-content:center;font-weight:600}
+.updateBannerIcon,.updatePct{display:none}
 :focus-visible{outline:2px solid #1FA36B;outline-offset:2px}</style></head><body>
 <aside><div class="brandLockup"><svg class="logoMark" viewBox="0 0 64 64" role="img" aria-label="رؤيا أكاديمي"><defs><linearGradient id="lgf" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse"><stop stop-color="#176B4D"/><stop offset=".55" stop-color="#0B3D2E"/><stop offset="1" stop-color="#06231B"/></linearGradient><linearGradient id="lgo" x1="14" y1="12" x2="50" y2="54" gradientUnits="userSpaceOnUse"><stop stop-color="#BFE8D2"/><stop offset="1" stop-color="#22C55E"/></linearGradient></defs><rect x="2" y="2" width="60" height="60" rx="16" fill="url(#lgf)"/><rect x="2.75" y="2.75" width="58.5" height="58.5" rx="15.25" fill="none" stroke="#BFE8D2" stroke-opacity=".45" stroke-width="1.5"/><path d="M13 21.5 32 12l19 9.5-19 9.5z" fill="url(#lgo)"/><path d="M46 25v8" stroke="#BFE8D2" stroke-width="3" stroke-linecap="round"/><circle cx="46" cy="36" r="3" fill="#BFE8D2"/><circle cx="23.5" cy="36" r="8" fill="#fff"/><circle cx="40.5" cy="36" r="8" fill="#fff"/><circle cx="23.5" cy="36.5" r="3.6" fill="#06231B"/><circle cx="40.5" cy="36.5" r="3.6" fill="#06231B"/><circle cx="22.2" cy="35.1" r="1.2" fill="#fff"/><circle cx="39.2" cy="35.1" r="1.2" fill="#fff"/><path d="M32 47c-4.8-3.2-10.2-4.3-16-3.4v10.2c5.8-.9 11.2.2 16 3.4 4.8-3.2 10.2-4.3 16-3.4V43.6c-5.8-.9-11.2.2-16 3.4Z" fill="url(#lgo)"/><path d="M32 47v10.2" stroke="#06231B" stroke-width="2" stroke-linecap="round"/></svg><div><div class="brandName">رؤيا أكاديمي</div><div class="brandSub" dir="ltr">RUYA ACADEMY</div></div></div>
 <div class="groupLabel">الأدوات</div>
 <button data-action="backDashboard"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11 12 4l8 7"/><path d="M6 10v10h12V10"/><path d="M10 20v-6h4v6"/></svg><span>لوحة الطالب</span></button>
 <button class="active" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 7-5 5 5 5M16 7l5 5-5 5"/></svg><span>المحرر</span></button>
-</aside>
+<div id="updateBanner" hidden></div></aside>
 <script>document.addEventListener('click',e=>{const b=e.target.closest('button[data-action]');if(b)window.ruya.postMessage({action:b.dataset.action})});</script>
 </body></html>`;
   win.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(html));
@@ -204,7 +212,20 @@ function createWindow() {
         } catch { /* ignore */ }
       },
       setProgress: (fraction) => { if (win) win.setProgressBar(fraction); },
-      onStatus: (text) => { if (dashboard) dashboard.setUpdateStatus(text); },
+      onStatus: (state) => {
+        if (!dashboard) return;
+        dashboard.setUpdateStatus(state);
+        // Swap the banner in place on the CURRENT screen (sign-in,
+        // guest/home, settings, editor chrome) without a re-render,
+        // so progress is visible everywhere and typed input survives.
+        if (win && !win.isDestroyed()) {
+          const html = dashboard.getUpdateBannerHtml(false);
+          win.webContents.executeJavaScript(
+            `(() => { const el = document.getElementById('updateBanner');` +
+            ` if (!el) return false; el.outerHTML = ${JSON.stringify(html)}; return true; })()`,
+          ).catch(() => { /* page mid-navigation; next render carries it */ });
+        }
+      },
     });
   } catch (err) { log("updater init failed", err.message); }
 
@@ -212,6 +233,7 @@ function createWindow() {
     store,
     versionLabel: versionLabel(),
     checkForUpdates: () => updater && updater.checkForUpdates(true),
+    restartUpdate: () => updater && updater.restartNow(),
     render(html) { if (mode === "dashboard" && win) win.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(html)); },
     openEditor,
     showDashboard,
@@ -225,6 +247,9 @@ function createWindow() {
     prompt: async () => undefined, // forms in dashboard collect input
     toggleTheme: () => dashboard && dashboard.refresh(),
   });
+  // Replay any updater status emitted before the dashboard existed
+  // (e.g. a restored pending update) so the first render shows it.
+  if (updater && updater.getStatusState) dashboard.setUpdateStatus(updater.getStatusState());
   dashboard.refresh();
   log("shell started", versionLabel(), "argv", process.argv.slice(1).join(" "));
 

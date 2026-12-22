@@ -17,6 +17,22 @@ $log = Join-Path $logDir 'apply-update.log'
 function Log([string]$msg) {
   "$(Get-Date -Format o) $msg" | Out-File $log -Append -Encoding utf8
 }
+# Machine-readable outcome for the shell: a failed apply must be shown
+# in the update banner on next launch, never swallowed. On success the
+# persisted pending record is cleared here (the new build also drops it
+# when it sees its own commit).
+function Write-Result([string]$status, [string]$errorMessage) {
+  try {
+    $result = [ordered]@{
+      status = $status; mode = $Mode; error = $errorMessage
+      at = (Get-Date -Format o)
+    }
+    $result | ConvertTo-Json | Out-File (Join-Path $logDir 'apply-result.json') -Encoding utf8
+    if ($status -eq 'success') {
+      Remove-Item (Join-Path $logDir 'pending.json') -Force -ErrorAction SilentlyContinue
+    }
+  } catch { Log "Write-Result failed: $($_.Exception.Message)" }
+}
 
 function Repair-Shortcuts {
   # Old shortcuts may point at the exe with no arguments (or stale ones).
@@ -117,6 +133,7 @@ try {
   }
 
   Repair-Shortcuts
+  Write-Result 'success' ''
 
   if ($Relaunch -and $ExePath -and (Test-Path $ExePath)) {
     Start-Process -FilePath $ExePath -ArgumentList '--ruya-shell'
@@ -124,5 +141,11 @@ try {
   }
 } catch {
   Log "FAILED: $($_.Exception.Message)"
+  Write-Result 'failed' $_.Exception.Message
+  # Relaunch the (still old) app so the user sees the failure banner
+  # and can retry, instead of the app simply never coming back.
+  if ($Relaunch -and $ExePath -and (Test-Path $ExePath)) {
+    try { Start-Process -FilePath $ExePath -ArgumentList '--ruya-shell'; Log 'Relaunched after failure.' } catch { }
+  }
   exit 1
 }

@@ -113,8 +113,20 @@ jobs:
           }
           Write-Host "Previous tree: $($prev.Count) files, commit $prevCommit"
 
+          # node_modules.asar churns every build ONLY in embedded
+          # sourcemap URLs (same size, same modules; verified v27->v34).
+          # Shipping it in the delta broke every real client: Electron
+          # fs treats .asar as a virtual directory, so the updater's
+          # hash check threw EISDIR and the update died silently
+          # (CI run 51180071001). Exclude same-size .asar files; a
+          # size change means real dependency changes and it ships.
+          function Test-AsarChurn([string]$rel, $baseTree) {
+            return ($rel -like '*.asar' -and $baseTree.Contains($rel) -and
+              [long]$baseTree[$rel].size -eq [long]$current[$rel].size)
+          }
           $changed = @()
           foreach ($rel in $current.Keys) {
+            if (Test-AsarChurn $rel $prev) { Write-Host "Delta excludes same-size asar churn: $rel"; continue }
             if (-not $prev.Contains($rel) -or $prev[$rel].sha256 -ne $current[$rel].sha256) { $changed += $rel }
           }
           $deletions = @($prev.Keys | Where-Object { -not $current.Contains($_) })
@@ -160,6 +172,7 @@ jobs:
             $simManifest = Get-TreeManifest $sim
             if ($simManifest.Count -ne $current.Count) { throw "Simulated tree file count $($simManifest.Count) != current $($current.Count)" }
             foreach ($rel in $current.Keys) {
+              if (Test-AsarChurn $rel $prev) { continue }
               if (-not $simManifest.Contains($rel) -or $simManifest[$rel].sha256 -ne $current[$rel].sha256) {
                 throw "Simulated tree mismatch: $rel"
               }
@@ -180,7 +193,7 @@ jobs:
           # it reuses that asset. Entries land in cumulative-deltas.json and
           # are merged into update-manifest.json `deltas` by the manifest step.
           $cumulative = @()
-          foreach ($baseTag in @('desktop-v15','desktop-v18','desktop-v27')) {
+          foreach ($baseTag in @('desktop-v15','desktop-v18','desktop-v27','desktop-v34')) {
             try {
               $baseDir = "cumulative-base-$baseTag"
               New-Item -ItemType Directory -Force $baseDir | Out-Null
@@ -198,6 +211,7 @@ jobs:
               foreach ($prop in $baseFiles.PSObject.Properties) { $baseTree[$prop.Name] = $prop.Value }
               $cChanged = @()
               foreach ($rel in $current.Keys) {
+                if (Test-AsarChurn $rel $baseTree) { continue }
                 if (-not $baseTree.Contains($rel) -or $baseTree[$rel].sha256 -ne $current[$rel].sha256) { $cChanged += $rel }
               }
               $cDeletions = @($baseTree.Keys | Where-Object { -not $current.Contains($_) })
@@ -366,3 +380,4 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "gh release publish failed $LASTEXITCODE" }
           }
           gh release view $tag
+

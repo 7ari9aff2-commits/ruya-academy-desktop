@@ -308,6 +308,10 @@ jobs:
           $applyLog = Join-Path $env:LOCALAPPDATA 'RuyaAcademy\updates\apply-update.log'
           if (Test-Path $shellLog) { Copy-Item $shellLog qa-artifacts\shell.log -Force; Get-Content $shellLog -Tail 30 | Write-Host }
           if (Test-Path $applyLog) { Copy-Item $applyLog qa-artifacts\apply-update.log -Force; Get-Content $applyLog -Tail 30 | Write-Host }
+          foreach ($extra in @('pending.json','apply-result.json')) {
+            $extraPath = Join-Path $env:LOCALAPPDATA "RuyaAcademy\updates\$extra"
+            if (Test-Path $extraPath) { Copy-Item $extraPath "qa-artifacts\$extra" -Force; Get-Content $extraPath -Raw | Write-Host }
+          }
           $productPath = Join-Path $env:INSTALL_DIR 'resources\app\product.json'
           if (Test-Path $productPath) { Copy-Item $productPath qa-artifacts\product.json -Force }
           Get-ChildItem qa-artifacts | Select-Object Name,Length | Format-Table -AutoSize | Out-String | Write-Host
@@ -319,3 +323,4 @@ jobs:
           name: updater-e2e-qa
           path: qa-artifacts/
           if-no-files-found: warn
+

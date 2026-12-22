@@ -136,8 +136,15 @@ jobs:
             $baseFiles = (Get-Content "$baseDir\files-manifest.json" -Raw | ConvertFrom-Json).files
             $base = [ordered]@{}
             foreach ($prop in $baseFiles.PSObject.Properties) { $base[$prop.Name] = $prop.Value }
+            # Exclude same-size .asar churn (sourcemap-URL-only changes):
+            # Electron fs treats .asar as a virtual directory, so a real
+            # client's delta hash check throws EISDIR on it and the whole
+            # update dies (CI run 51180071001). See build-windows.yml.
             $changed = @()
             foreach ($rel in $current.Keys) {
+              if ($rel -like '*.asar' -and $base.Contains($rel) -and [long]$base[$rel].size -eq [long]$current[$rel].size) {
+                Write-Host "Cumulative delta excludes same-size asar churn: $rel"; continue
+              }
               if (-not $base.Contains($rel) -or $base[$rel].sha256 -ne $current[$rel].sha256) { $changed += $rel }
             }
             $deletions = @($base.Keys | Where-Object { -not $current.Contains($_) })
@@ -264,6 +271,8 @@ jobs:
           foreach ($prop in $targetFiles.PSObject.Properties) { $expected[$prop.Name] = $prop.Value.sha256 }
           if ($after.Count -ne $expected.Count) { throw "Tree file count $($after.Count) != target $($expected.Count)" }
           foreach ($rel in $expected.Keys) {
+            # Same-size .asar churn is intentionally not shipped (above).
+            if ($rel -like '*.asar') { continue }
             if (-not $after.Contains($rel) -or $after[$rel] -ne $expected[$rel]) { throw "Tree mismatch after cumulative delta: $rel" }
           }
           $productAfter = Get-Content (Join-Path $installDir 'resources\app\product.json') -Raw | ConvertFrom-Json
@@ -308,3 +317,4 @@ jobs:
             update-manifest.json
             ruya-cumulative-dashboard.png
           if-no-files-found: warn
+
