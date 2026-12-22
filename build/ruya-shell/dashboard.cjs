@@ -596,9 +596,10 @@ function dashboardHtml(state) {
   :focus-visible{outline:2px solid var(--focus);outline-offset:2px}
   .icon{width:20px;height:20px;flex:none}
   .logoMark{width:36px;height:36px;flex:none}
-  /* ---- shell layout: 260px sidebar, 1240px content cap ---- */
-  .layout{display:grid;grid-template-columns:260px minmax(0,1fr);min-height:100vh}
-  aside{background:var(--surface);border-inline-end:1px solid var(--line);padding:16px 12px 12px;display:flex;flex-direction:column;position:sticky;top:0;height:100vh;overflow:auto}
+  /* ---- shell layout: 260px sidebar on the physical left, RTL content, 1240px cap ---- */
+  .layout{display:grid;grid-template-columns:260px minmax(0,1fr);min-height:100vh;direction:ltr}
+  .layout>aside,.layout>main{direction:rtl}
+  aside{background:var(--surface);border-right:1px solid var(--line);padding:16px 12px 12px;display:flex;flex-direction:column;position:sticky;top:0;height:100vh;overflow:auto}
   .brandLockup{display:flex;align-items:center;gap:10px;padding:4px 8px 16px}
   .brandName{font-size:16px;font-weight:700;line-height:1.35}
   .brandSub{font-size:9.5px;letter-spacing:.18em;color:var(--muted);font-weight:600}
@@ -615,7 +616,7 @@ function dashboardHtml(state) {
   html[data-theme="dark"] .navItem.active{color:var(--mint)}
   .navItem.active .icon{color:var(--green2)}
   html[data-theme="dark"] .navItem.active .icon{color:var(--mint)}
-  .navItem.active::before{content:"";position:absolute;inset-inline-start:0;top:12px;bottom:12px;width:3px;border-radius:2px;background:var(--signal)}
+  .navItem.active::before{content:"";position:absolute;left:0;top:12px;bottom:12px;width:3px;border-radius:2px;background:var(--signal)}
   .badge{margin-inline-start:auto;background:var(--green);color:#fff;border-radius:999px;min-width:20px;height:20px;padding:0 6px;font-size:12px;font-weight:600;display:inline-flex;align-items:center;justify-content:center;font-variant-numeric:tabular-nums}
   html[data-theme="dark"] .badge{background:var(--mint);color:var(--deep)}
   .profileCard{margin-top:auto;display:flex;align-items:center;gap:8px;padding:12px 8px 4px;border-top:1px solid var(--line)}
