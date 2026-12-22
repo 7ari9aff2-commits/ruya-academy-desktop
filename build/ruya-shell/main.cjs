@@ -8,7 +8,7 @@ const path = require("path");
 const fs = require("fs");
 const { spawn } = require("child_process");
 
-const SIDEBAR_WIDTH = 268;
+const SIDEBAR_WIDTH = 260;
 let win = null;
 let mode = "dashboard"; // dashboard | editor
 let editorProc = null;
@@ -134,22 +134,24 @@ function showDashboard() {
 // (right, RTL) with back navigation; editor window fills the rest.
 function renderShellChrome() {
   const html = `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8">
-<style>body{font-family:"IBM Plex Sans Arabic","Segoe UI",system-ui,sans-serif;margin:0;background:#F6F7F2;color:#EDF6F0}
-aside{position:fixed;top:0;right:0;width:${SIDEBAR_WIDTH}px;height:100vh;padding:26px 18px;box-sizing:border-box;background:linear-gradient(180deg,#0B3D2E,#06231B)}
-.brandLockup{display:flex;align-items:center;gap:12px;margin-bottom:26px}
-.logoMark{width:52px;height:52px}
-.brandName{font-size:19px;font-weight:800;line-height:1.3}
-.brandSub{font-size:10px;letter-spacing:.22em;color:#BFE8D2;font-weight:700}
-button{display:flex;align-items:center;gap:11px;width:100%;margin:4px 0;padding:8px 10px;border:0;border-radius:14px;background:transparent;color:#EDF6F0;font-weight:600;font-size:14.5px;cursor:pointer;text-align:right;font-family:inherit}
-button:hover{background:rgb(255 255 255/.08)}
-button.active{background:#BFE8D2;color:#06231B}
-.tile{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:11px;background:rgb(191 232 210/.16);color:#BFE8D2;flex:none}
-button.active .tile{background:#0B3D2E;color:#BFE8D2}
-.tile svg{width:20px;height:20px}
-:focus-visible{outline:3px solid #BFE8D2;outline-offset:2px}</style></head><body>
+<style>body{font-family:"IBM Plex Sans Arabic","Segoe UI",system-ui,sans-serif;margin:0;background:#F7F8F5;color:#102018}
+aside{position:fixed;top:0;right:0;width:${SIDEBAR_WIDTH}px;height:100vh;padding:16px 12px;box-sizing:border-box;background:#FFFFFF;border-left:1px solid #DCE5DC}
+.brandLockup{display:flex;align-items:center;gap:10px;padding:4px 8px 16px}
+.logoMark{width:36px;height:36px}
+.brandName{font-size:16px;font-weight:700;line-height:1.35}
+.brandSub{font-size:9.5px;letter-spacing:.18em;color:#5A6B5E;font-weight:600}
+.groupLabel{font-size:12px;font-weight:600;color:#5A6B5E;padding:16px 12px 6px}
+button{position:relative;display:flex;align-items:center;gap:12px;width:100%;height:44px;margin:2px 0;padding:0 12px;border:0;border-radius:10px;background:transparent;color:#102018;font-weight:500;font-size:15px;cursor:pointer;text-align:right;font-family:inherit}
+button svg{width:20px;height:20px;color:#5A6B5E;flex:none}
+button:hover{background:#EEF3EE}
+button.active{background:#E2F4E9;color:#0B3D2E;font-weight:600}
+button.active svg{color:#176B4D}
+button.active::before{content:"";position:absolute;right:0;top:12px;bottom:12px;width:3px;border-radius:2px;background:#1FA36B}
+:focus-visible{outline:2px solid #1FA36B;outline-offset:2px}</style></head><body>
 <aside><div class="brandLockup"><svg class="logoMark" viewBox="0 0 64 64" role="img" aria-label="رؤيا أكاديمي"><defs><linearGradient id="lgf" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse"><stop stop-color="#176B4D"/><stop offset=".55" stop-color="#0B3D2E"/><stop offset="1" stop-color="#06231B"/></linearGradient><linearGradient id="lgo" x1="14" y1="12" x2="50" y2="54" gradientUnits="userSpaceOnUse"><stop stop-color="#BFE8D2"/><stop offset="1" stop-color="#22C55E"/></linearGradient></defs><rect x="2" y="2" width="60" height="60" rx="16" fill="url(#lgf)"/><rect x="2.75" y="2.75" width="58.5" height="58.5" rx="15.25" fill="none" stroke="#BFE8D2" stroke-opacity=".45" stroke-width="1.5"/><path d="M13 21.5 32 12l19 9.5-19 9.5z" fill="url(#lgo)"/><path d="M46 25v8" stroke="#BFE8D2" stroke-width="3" stroke-linecap="round"/><circle cx="46" cy="36" r="3" fill="#BFE8D2"/><circle cx="23.5" cy="36" r="8" fill="#fff"/><circle cx="40.5" cy="36" r="8" fill="#fff"/><circle cx="23.5" cy="36.5" r="3.6" fill="#06231B"/><circle cx="40.5" cy="36.5" r="3.6" fill="#06231B"/><circle cx="22.2" cy="35.1" r="1.2" fill="#fff"/><circle cx="39.2" cy="35.1" r="1.2" fill="#fff"/><path d="M32 47c-4.8-3.2-10.2-4.3-16-3.4v10.2c5.8-.9 11.2.2 16 3.4 4.8-3.2 10.2-4.3 16-3.4V43.6c-5.8-.9-11.2.2-16 3.4Z" fill="url(#lgo)"/><path d="M32 47v10.2" stroke="#06231B" stroke-width="2" stroke-linecap="round"/></svg><div><div class="brandName">رؤيا أكاديمي</div><div class="brandSub" dir="ltr">RUYA ACADEMY</div></div></div>
-<button data-action="backDashboard"><span class="tile"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11 12 4l8 7"/><path d="M6 10v10h12V10"/><path d="M10 20v-6h4v6"/></svg></span><span>لوحة الطالب</span></button>
-<button class="active" aria-current="page"><span class="tile"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 7-5 5 5 5M16 7l5 5-5 5"/></svg></span><span>المحرر</span></button>
+<div class="groupLabel">الأدوات</div>
+<button data-action="backDashboard"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11 12 4l8 7"/><path d="M6 10v10h12V10"/><path d="M10 20v-6h4v6"/></svg><span>لوحة الطالب</span></button>
+<button class="active" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 7-5 5 5 5M16 7l5 5-5 5"/></svg><span>المحرر</span></button>
 </aside>
 <script>document.addEventListener('click',e=>{const b=e.target.closest('button[data-action]');if(b)window.ruya.postMessage({action:b.dataset.action})});</script>
 </body></html>`;
