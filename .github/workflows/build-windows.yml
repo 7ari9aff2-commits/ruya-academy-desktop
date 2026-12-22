@@ -163,6 +163,64 @@ jobs:
             }
             Write-Host 'Delta logical verification: PASS'
           }
+
+          # Cumulative single deltas: pinned bases jump DIRECTLY to this build
+          # in one download instead of chaining release by release. The
+          # previous-release delta above stays as-is; a pinned base equal to
+          # it reuses that asset. Entries land in cumulative-deltas.json and
+          # are merged into update-manifest.json `deltas` by the manifest step.
+          $cumulative = @()
+          foreach ($baseTag in @('desktop-v15','desktop-v18')) {
+            try {
+              $baseDir = "cumulative-base-$baseTag"
+              New-Item -ItemType Directory -Force $baseDir | Out-Null
+              gh release download $baseTag --dir $baseDir --clobber --pattern 'update-manifest.json' --pattern 'files-manifest.json'
+              if ($LASTEXITCODE -ne 0) { throw "manifest download failed $LASTEXITCODE" }
+              $baseCommit = (Get-Content "$baseDir\update-manifest.json" -Raw | ConvertFrom-Json).commit
+              if ($baseCommit -eq $env:GITHUB_SHA) { Write-Host "Cumulative $baseTag is this build; skipped"; continue }
+              if ($baseCommit -eq $prevCommit) {
+                Write-Host "Cumulative $baseTag == previous release; reusing existing delta asset"
+                $cumulative += [ordered]@{ file = 'Ruya-Academy-Delta-win32-x64.zip'; sha256 = $deltaSha; fromCommit = $baseCommit; fromTag = $baseTag; size = [long]$deltaItem.Length }
+                continue
+              }
+              $baseFiles = (Get-Content "$baseDir\files-manifest.json" -Raw | ConvertFrom-Json).files
+              $baseTree = [ordered]@{}
+              foreach ($prop in $baseFiles.PSObject.Properties) { $baseTree[$prop.Name] = $prop.Value }
+              $cChanged = @()
+              foreach ($rel in $current.Keys) {
+                if (-not $baseTree.Contains($rel) -or $baseTree[$rel].sha256 -ne $current[$rel].sha256) { $cChanged += $rel }
+              }
+              $cDeletions = @($baseTree.Keys | Where-Object { -not $current.Contains($_) })
+              $cStage = Join-Path $PWD "cumulative-stage-$baseTag"
+              if (Test-Path $cStage) { Remove-Item $cStage -Recurse -Force }
+              New-Item -ItemType Directory -Force (Join-Path $cStage 'files') | Out-Null
+              $cEntries = @()
+              foreach ($rel in $cChanged) {
+                $src = Join-Path $outDir ($rel -replace '/','\')
+                $dst = Join-Path (Join-Path $cStage 'files') ($rel -replace '/','\')
+                New-Item -ItemType Directory -Force (Split-Path $dst -Parent) | Out-Null
+                Copy-Item -LiteralPath $src -Destination $dst -Force
+                $cEntries += [ordered]@{ path = $rel; sha256 = $current[$rel].sha256; size = $current[$rel].size }
+              }
+              [ordered]@{ fromCommit = $baseCommit; toCommit = $env:GITHUB_SHA; fromTag = $baseTag; version = $version; files = $cEntries; deletions = $cDeletions } |
+                ConvertTo-Json -Depth 5 | Set-Content (Join-Path $cStage 'delta.json') -Encoding UTF8
+              $cZipName = "Ruya-Academy-Delta-from-$baseTag-win32-x64.zip"
+              if (Test-Path $cZipName) { Remove-Item $cZipName -Force }
+              Compress-Archive -Path (Join-Path $cStage '*') -DestinationPath $cZipName -CompressionLevel Optimal
+              $cZip = Get-Item $cZipName
+              $cSha = (Get-FileHash $cZip.FullName -Algorithm SHA256).Hash.ToLower()
+              Write-Host "Cumulative delta $baseTag -> this build: $($cChanged.Count) changed, $($cDeletions.Count) deletions, $($cZip.Length) bytes sha256=$cSha"
+              $cumulative += [ordered]@{ file = $cZipName; sha256 = $cSha; fromCommit = $baseCommit; fromTag = $baseTag; size = [long]$cZip.Length }
+              "- Cumulative delta ``$baseTag`` -> this build: **$([math]::Round($cZip.Length/1MB,2)) MB** ($($cChanged.Count) files, $($cDeletions.Count) deletions)" |
+                Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            } catch {
+              Write-Warning "Cumulative delta for $baseTag skipped: $($_.Exception.Message)"
+            }
+          }
+          if ($cumulative) {
+            $cumulative | ConvertTo-Json -Depth 5 | Set-Content cumulative-deltas.json -Encoding UTF8
+            Get-Content cumulative-deltas.json | Write-Host
+          }
       - name: Package EXE installer (Inno Setup, strip maps/tests)
         shell: pwsh
         run: |
@@ -252,7 +310,23 @@ jobs:
               size = [long]$env:DELTA_SIZE
             }
           }
-          $manifest | ConvertTo-Json | Set-Content update-manifest.json -Encoding UTF8
+          # Multi-base deltas: previous-release delta + cumulative pinned
+          # bases, one entry per base commit (platform endpoint picks the
+          # entry matching the caller's commit; legacy `delta` stays above).
+          $deltas = @()
+          if ($manifest.delta) { $deltas += $manifest.delta }
+          if (Test-Path cumulative-deltas.json) {
+            foreach ($entry in @(Get-Content cumulative-deltas.json -Raw | ConvertFrom-Json)) {
+              if (-not ($deltas | Where-Object { $_.fromCommit -eq $entry.fromCommit })) {
+                $deltas += [ordered]@{ file = $entry.file; url = "$base/$($entry.file)"; sha256 = $entry.sha256; fromCommit = $entry.fromCommit; fromTag = $entry.fromTag; size = [long]$entry.size }
+              } else {
+                # Same base as the previous-release delta: annotate its tag.
+                foreach ($d in $deltas) { if ($d.fromCommit -eq $entry.fromCommit -and -not $d.fromTag) { $d['fromTag'] = $entry.fromTag } }
+              }
+            }
+          }
+          if ($deltas) { $manifest.deltas = $deltas }
+          $manifest | ConvertTo-Json -Depth 6 | Set-Content update-manifest.json -Encoding UTF8
           Get-Content update-manifest.json
       - uses: actions/upload-artifact@v4
         with:
@@ -262,6 +336,7 @@ jobs:
             update-manifest.json
             files-manifest.json
             Ruya-Academy-Delta-win32-x64.zip
+            Ruya-Academy-Delta-from-*-win32-x64.zip
           if-no-files-found: error
       - name: Publish installer to GitHub Release
         shell: pwsh
@@ -270,10 +345,13 @@ jobs:
         run: |
           $tag = "desktop-v${{ github.run_number }}"
           $notes = "رؤيا أكاديمي Windows x64 installer. Direct download: Ruya-Academy-Setup-x64.exe"
-          gh release create $tag Ruya-Academy-Setup-x64.exe update-manifest.json files-manifest.json Ruya-Academy-Delta-win32-x64.zip --title "رؤيا أكاديمي Windows x64 ($tag)" --notes $notes
+          $assets = @('Ruya-Academy-Setup-x64.exe','update-manifest.json','files-manifest.json','Ruya-Academy-Delta-win32-x64.zip') +
+            @(Get-ChildItem -File -Filter 'Ruya-Academy-Delta-from-*-win32-x64.zip' -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
+          Write-Host "Release assets: $($assets -join ', ')"
+          gh release create $tag @assets --title "رؤيا أكاديمي Windows x64 ($tag)" --notes $notes
           if ($LASTEXITCODE -ne 0) {
             Write-Host "Release $tag may already exist; uploading assets with --clobber"
-            gh release upload $tag Ruya-Academy-Setup-x64.exe update-manifest.json files-manifest.json Ruya-Academy-Delta-win32-x64.zip --clobber
+            gh release upload $tag @assets --clobber
             if ($LASTEXITCODE -ne 0) { throw "gh release publish failed $LASTEXITCODE" }
           }
           gh release view $tag
