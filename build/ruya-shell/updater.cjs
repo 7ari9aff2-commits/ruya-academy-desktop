@@ -200,7 +200,7 @@ async function stageDelta(descriptor, currentCommit) {
   const expand = path.join(dir, "expand.ps1");
   fs.writeFileSync(
     expand,
-    `param([string]$Zip,[string]$Dest)\nExpand-Archive -LiteralPath $Zip -DestinationPath $Dest -Force\n`,
+    "param([string]$Zip,[string]$Dest)\n$ErrorActionPreference = 'Stop'\nExpand-Archive -LiteralPath $Zip -DestinationPath $Dest -Force\n",
   );
   await runPowerShell(expand, ["-Zip", zip, "-Dest", extractDir]);
 
@@ -306,6 +306,20 @@ async function checkForUpdates(manual) {
     setStatus("جارٍ التحقق من التحديثات…");
     const descriptor = await httpsGetJson(`${base}/${PLATFORM}/${QUALITY}/${commit}`);
     if (!descriptor) {
+      setStatus(`رؤيا أكاديمي محدّث بالفعل (${currentLabel()}).`);
+      if (manual) vscode.window.showInformationMessage(`رؤيا أكاديمي محدّث بالفعل (${currentLabel()}).`);
+      return;
+    }
+    // Never "update" backwards: if the endpoint still points at an
+    // older desktop-vN than the running build, treat as up to date
+    // instead of silently downloading the older full installer.
+    const tagNumber = (tag) => {
+      const m = /^desktop-v(\d+)$/.exec(tag || "");
+      return m ? Number(m[1]) : null;
+    };
+    const currentTag = tagNumber(productInfo().desktopTag);
+    const offeredTag = tagNumber(descriptor.desktopTag);
+    if (currentTag !== null && offeredTag !== null && offeredTag <= currentTag) {
       setStatus(`رؤيا أكاديمي محدّث بالفعل (${currentLabel()}).`);
       if (manual) vscode.window.showInformationMessage(`رؤيا أكاديمي محدّث بالفعل (${currentLabel()}).`);
       return;

@@ -271,6 +271,7 @@ jobs:
           Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
           if ($new -notmatch 'desktop-v999') { throw 'Updater did not surface desktop-v999 from mock endpoint on startup' }
           if ($new -notmatch 'جاهز|تنزيل') { throw 'Updater progress/ready status not logged' }
+          if ($new -match 'تعذر تنزيل التحديث الجزئي') { throw 'Delta staging fell back to full installer (expand bug regression)' }
           '- Updater immediate startup check + visible desktop-v999 progress/ready: PASS' | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
       - name: Upload screenshots
