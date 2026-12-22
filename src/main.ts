@@ -30,8 +30,9 @@ const CLI_FLAGS = [
 const isEditorSection =
 	process.env.RUYA_EDITOR_SECTION === '1' ||
 	process.argv.includes('--ruya-editor');
-const isCli = process.argv.slice(1).some(arg =>
-	CLI_FLAGS.includes(arg) || arg.startsWith('--inspect') || arg.startsWith('--type='));
+const isCli = process.env.VSCODE_GENERATE_NODE_COMPILE_CACHE === '1' ||
+	process.argv.slice(1).some(arg =>
+		CLI_FLAGS.includes(arg) || arg.startsWith('--inspect') || arg.startsWith('--type='));
 
 if (!isEditorSection && !isCli) {
 	const { dirname, join } = await import('node:path');
